@@ -1,0 +1,2833 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>Mapeo Eléctrico QR · CASS</title>
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="CASS Mapeo QR" />
+  <link id="dynamicManifest" rel="manifest" href="" />
+  <link id="appleTouchIcon" rel="apple-touch-icon" href="" />
+  <link id="appFavicon" rel="icon" type="image/png" href="" />
+
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Librerías externas en modo no bloqueante -->
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+  <script defer src="https://unpkg.com/html5-qrcode@2.3.8/html5-qrcode.min.js"></script>
+  <!-- Tipografía Inter -->
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
+
+  <style>
+    * {
+      -webkit-tap-highlight-color: transparent;
+    }
+    body {
+      font-family: 'Inter', sans-serif;
+      background-color: #f8fafc;
+      color: #1e293b;
+      overscroll-behavior-y: none;
+      padding-bottom: env(safe-area-inset-bottom);
+    }
+    .font-mono-tech {
+      font-family: 'JetBrains Mono', monospace;
+    }
+    .safe-top {
+      padding-top: env(safe-area-inset-top);
+    }
+    .safe-bottom {
+      padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+    }
+    .no-scrollbar::-webkit-scrollbar {
+      display: none;
+    }
+    .no-scrollbar {
+      -ms-overflow-style: none;
+      scrollbar-width: none;
+    }
+    @keyframes pulse-pin {
+      0%, 100% { transform: translate(-50%, -100%) scale(1); }
+      50% { transform: translate(-50%, -100%) scale(1.12); }
+    }
+    .map-pin-active {
+      animation: pulse-pin 1.8s infinite ease-in-out;
+    }
+    @media print {
+      body * { visibility: hidden; }
+      #printArea, #printArea * { visibility: visible; }
+      #printArea {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 100%;
+        background: white;
+        color: #0f172a;
+      }
+      .print-page-break {
+        page-break-inside: avoid;
+        break-inside: avoid;
+      }
+    }
+  </style>
+</head>
+<body class="min-h-screen flex flex-col">
+  <div id="app" class="flex-1 flex flex-col"></div>
+
+  <!-- Modal reutilizable -->
+  <div id="modalBackdrop" class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-50 hidden items-end sm:items-center justify-center p-0 sm:p-4">
+    <div id="modalCard" class="bg-white w-full sm:max-w-xl rounded-t-3xl sm:rounded-2xl shadow-2xl border border-slate-200 max-h-[92vh] flex flex-col overflow-hidden">
+      <div class="px-5 py-4 border-b border-slate-100 flex items-center justify-between bg-slate-50/80">
+        <h3 id="modalTitle" class="text-base sm:text-lg font-bold text-slate-900">Título</h3>
+        <button id="modalCloseBtn" type="button" class="w-9 h-9 rounded-full bg-slate-200/70 hover:bg-slate-300 text-slate-700 font-bold flex items-center justify-center">✕</button>
+      </div>
+      <div id="modalBody" class="p-5 overflow-y-auto space-y-4"></div>
+    </div>
+  </div>
+
+  <!-- Toast de notificación -->
+  <div id="toastBox" class="fixed bottom-24 lg:bottom-6 left-1/2 -translate-x-1/2 z-[60] hidden">
+    <div id="toastText" class="bg-slate-900 text-white text-xs sm:text-sm font-semibold px-4 py-2.5 rounded-full shadow-xl border border-slate-700"></div>
+  </div>
+
+  <!-- Área oculta de impresión de etiqueta QR -->
+  <div id="printArea" class="hidden"></div>
+
+  <script>
+    // =========================================================================
+    // CONFIGURACIÓN, USUARIOS Y SECTORES REALES DE CASS
+    // =========================================================================
+    const STORAGE_KEY = 'cass_mapeo_qr_v4';
+    const LOGO_STORAGE_KEY = 'cass_custom_logo_png_v1';
+    const MAP_STORAGE_KEY = 'cass_plant_map_img_v1';
+    const MAP_DB_NAME = 'cass_mapeo_assets_db';
+    const MAP_STORE_NAME = 'assets';
+    const USERS_STORAGE_KEY = 'cass_auth_users_v1';
+    const SESSION_STORAGE_KEY = 'cass_auth_session_v1';
+
+    const DEFAULT_AUTHORIZED_USERS = [
+      { legajo: '755', nombre: 'Ing. Andrés Gonzalez', dni: '38263113', password: '', mustChangePassword: true, role: 'admin' }
+    ];
+
+    const CASS_SECTORS = [
+      'Envasadora',
+      'Sala Preparación de glucosa',
+      'Molino',
+      'Embolsado/tolva',
+      'Producto terminado',
+      'Planta 1',
+      'Sala control P1',
+      'Planta 2',
+      'Sala control P2',
+      'Cascarero',
+      'Avenida Colón (M1)',
+      'Combate San Lorenzo (M2)',
+      'Combustible',
+      'Galpón 8',
+      'Refrigerio/Sanitarios',
+      'Taller',
+      'Sótano',
+      'Oficinas',
+      'Laboratorio'
+    ];
+
+    const INITIAL_DATA = {
+      boards: []
+    };
+
+    // Estado global en memoria
+    let appData = loadData();
+    let authorizedUsers = loadAuthorizedUsers();
+    let currentUserSession = loadUserSession();
+    let customLogoDataUrl = localStorage.getItem(LOGO_STORAGE_KEY) || '';
+    let plantMapDataUrl = loadStoredMapImage();
+    let plantMapSourceLabel = plantMapDataUrl ? 'Plano cargado en dispositivo' : '';
+    let deferredInstallPrompt = null;
+    let html5QrCodeInstance = null;
+    let isCameraScanning = false;
+
+    const uiState = {
+      view: 'home', // 'home' | 'board' | 'map' | 'guide'
+      selectedBoardId: null,
+      boardTab: 'esquema', // 'esquema' | 'cargas' | 'borneras' | 'mediciones' | 'qr'
+      searchQuery: '',
+      sectorFilter: 'TODOS',
+      mapSectorFilter: 'TODOS',
+      mapZoom: 1,
+      placingBoardId: '',
+      draftBoardPhoto: '',
+      draftAddFirstLoad: false,
+      authTab: 'tech', // 'tech' | 'supervisor'
+      techAuthSubTab: 'login' // 'login' | 'register'
+    };
+
+    // =========================================================================
+    // UTILIDADES Y PERSISTENCIA
+    // =========================================================================
+    function loadData() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (parsed && Array.isArray(parsed.boards)) {
+            return parsed;
+          }
+        }
+      } catch (e) {}
+      return JSON.parse(JSON.stringify(INITIAL_DATA));
+    }
+
+    function saveData() {
+      try {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(appData));
+      } catch (e) {
+        showToast('Aviso: espacio local limitado. Exportá un respaldo .json.');
+      }
+    }
+
+    function loadAuthorizedUsers() {
+      try {
+        const raw = localStorage.getItem(USERS_STORAGE_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            if (!parsed.some(u => u.legajo === '755')) {
+              parsed.unshift({ legajo: '755', nombre: 'Ing. Andrés Gonzalez', dni: '38263113', password: '', mustChangePassword: true, role: 'admin' });
+              localStorage.setItem(USERS_STORAGE_KEY, JSON.stringify(parsed));
+            }
+            return parsed;
+          }
+        }
+      } catch (e) {}
+      return JSON.parse(JSON.stringify(DEFAULT_AUTHORIZED_USERS));
+    }
+
+    function saveAuthorizedUsers() {
+      try {
+        localStorage.setItem(USERS_STORAGE_KEY, JSON.stringify(authorizedUsers));
+      } catch (e) {
+        showToast('Aviso: no se pudo guardar el usuario en almacenamiento local.');
+      }
+      // También respaldamos la lista de usuarios en IndexedDB para mayor persistencia
+      saveAssetInDb('authorized_users', authorizedUsers);
+    }
+
+    function openAssetsDb() {
+      return new Promise((resolve, reject) => {
+        if (!window.indexedDB) {
+          reject(new Error('IndexedDB no disponible'));
+          return;
+        }
+        const req = indexedDB.open(MAP_DB_NAME, 1);
+        req.onupgradeneeded = (ev) => {
+          const db = ev.target.result;
+          if (!db.objectStoreNames.contains(MAP_STORE_NAME)) {
+            db.createObjectStore(MAP_STORE_NAME);
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async function saveAssetInDb(key, value) {
+      try {
+        const db = await openAssetsDb();
+        return await new Promise((resolve, reject) => {
+          const tx = db.transaction(MAP_STORE_NAME, 'readwrite');
+          tx.objectStore(MAP_STORE_NAME).put(value, key);
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = () => reject(tx.error);
+        });
+      } catch (e) {
+        return false;
+      }
+    }
+
+    async function getAssetFromDb(key) {
+      try {
+        const db = await openAssetsDb();
+        return await new Promise((resolve, reject) => {
+          const tx = db.transaction(MAP_STORE_NAME, 'readonly');
+          const req = tx.objectStore(MAP_STORE_NAME).get(key);
+          req.onsuccess = () => resolve(req.result || null);
+          req.onerror = () => reject(req.error);
+        });
+      } catch (e) {
+        return null;
+      }
+    }
+
+    async function persistPlantMapPermanent(dataUrl, label) {
+      plantMapDataUrl = dataUrl;
+      plantMapSourceLabel = label || 'Plano guardado en dispositivo';
+      try {
+        localStorage.setItem(MAP_STORAGE_KEY, dataUrl);
+        localStorage.setItem(MAP_STORAGE_KEY + '_label', plantMapSourceLabel);
+      } catch (e) {}
+      await saveAssetInDb('plant_map', { dataUrl, label: plantMapSourceLabel });
+    }
+
+    async function hydratePersistentAssets() {
+      // 1. Recuperar mapa de planta desde IndexedDB si localStorage se quedó sin espacio
+      const savedMapObj = await getAssetFromDb('plant_map');
+      if (savedMapObj && savedMapObj.dataUrl) {
+        plantMapDataUrl = savedMapObj.dataUrl;
+        plantMapSourceLabel = savedMapObj.label || 'Plano oficial guardado';
+        if (uiState.view === 'map') renderApp();
+      } else if (!plantMapDataUrl) {
+        tryLoadOfficialExternalMap();
+      }
+
+      // 2. Sincronizar usuarios guardados desde IndexedDB si hiciera falta
+      const savedUsers = await getAssetFromDb('authorized_users');
+      if (Array.isArray(savedUsers) && savedUsers.length > authorizedUsers.length) {
+        authorizedUsers = savedUsers;
+        try {
+          localStorage.setItem(USERS_STORAGE_KEY, JSON.stringify(authorizedUsers));
+        } catch (e) {}
+        if (!currentUserSession) renderApp();
+      }
+    }
+
+    function tryLoadOfficialExternalMap() {
+      if (plantMapDataUrl) return;
+      const candidates = ['plano.jpg', 'PLANOS ELECTRICO-COOPERATIVA.cdr_page-0001.jpg'];
+      let idx = 0;
+      const testNext = () => {
+        if (idx >= candidates.length || plantMapDataUrl) return;
+        const candidate = candidates[idx++];
+        const img = new Image();
+        img.onload = () => {
+          plantMapDataUrl = candidate;
+          plantMapSourceLabel = `Oficial (${candidate})`;
+          if (uiState.view === 'map') renderApp();
+        };
+        img.onerror = testNext;
+        img.src = candidate;
+      };
+      testNext();
+    }
+
+    function escapeHtml(str) {
+      if (str === null || str === undefined) return '';
+      return String(str)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function todayISO() {
+      const d = new Date();
+      return d.toISOString().split('T')[0];
+    }
+
+    function showToast(msg) {
+      const box = document.getElementById('toastBox');
+      const txt = document.getElementById('toastText');
+      if (!box || !txt) return;
+      txt.textContent = msg;
+      box.classList.remove('hidden');
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => {
+        box.classList.add('hidden');
+      }, 3200);
+    }
+
+    function openModal(title, htmlContent) {
+      const backdrop = document.getElementById('modalBackdrop');
+      const titleEl = document.getElementById('modalTitle');
+      const bodyEl = document.getElementById('modalBody');
+      if (!backdrop || !titleEl || !bodyEl) return;
+      titleEl.textContent = title;
+      bodyEl.innerHTML = htmlContent;
+      backdrop.classList.remove('hidden');
+      backdrop.classList.add('flex');
+    }
+
+    function closeModal() {
+      const backdrop = document.getElementById('modalBackdrop');
+      if (!backdrop) return;
+      backdrop.classList.add('hidden');
+      backdrop.classList.remove('flex');
+    }
+
+    function copyTextToClipboard(text) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        showToast('Copiado al portapapeles');
+      } catch (e) {
+        showToast('No se pudo copiar automáticamente');
+      }
+      document.body.removeChild(ta);
+    }
+
+    // Compresión automática de fotos y plano para móviles
+    function compressImageFile(file, maxWidth = 1100, quality = 0.78) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = (ev) => {
+          const img = new Image();
+          img.onload = () => {
+            const canvas = document.createElement('canvas');
+            let w = img.width;
+            let h = img.height;
+            if (w > maxWidth) {
+              h = Math.round((h * maxWidth) / w);
+              w = maxWidth;
+            }
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, w, h);
+            ctx.drawImage(img, 0, 0, w, h);
+            resolve(canvas.toDataURL('image/jpeg', quality));
+          };
+          img.onerror = reject;
+          img.src = ev.target.result;
+        };
+        reader.onerror = reject;
+        reader.readAsDataURL(file);
+      });
+    }
+
+    // =========================================================================
+    // LOGO OFICIAL CASS + CONFIGURACIÓN PWA INSTALABLE
+    // =========================================================================
+    function renderBrandLogo(size = 'md') {
+      const dims = size === 'sm' ? 'h-9' : size === 'lg' ? 'h-20' : 'h-12';
+      if (customLogoDataUrl) {
+        return `<img src="${customLogoDataUrl}" alt="Logo CASS" class="${dims} w-auto object-contain rounded-lg bg-white p-1 shadow-xs" />`;
+      }
+      return `
+        <div class="inline-flex items-center gap-2 bg-white px-2.5 py-1.5 rounded-xl border border-slate-200 shadow-xs">
+          <svg viewBox="0 0 180 72" class="${dims} w-auto" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="CASS Cooperativa Arrocera de San Salvador Ltda.">
+            <path d="M 35 42 A 55 42 0 0 1 145 42" fill="none" stroke="#ef4444" stroke-width="5" stroke-linecap="round"/>
+            <path d="M 42 42 A 48 36 0 0 1 138 42" fill="none" stroke="#f59e0b" stroke-width="4.5" stroke-linecap="round"/>
+            <path d="M 49 42 A 41 30 0 0 1 131 42" fill="none" stroke="#10b981" stroke-width="4.5" stroke-linecap="round"/>
+            <path d="M 56 42 A 34 24 0 0 1 124 42" fill="none" stroke="#2563eb" stroke-width="4.5" stroke-linecap="round"/>
+            <text x="90" y="53" text-anchor="middle" font-family="Georgia, serif" font-weight="900" font-size="27" fill="#1e3a8a" letter-spacing="2">CASS</text>
+            <text x="90" y="66" text-anchor="middle" font-family="Inter, sans-serif" font-weight="700" font-size="6.8" fill="#334155">Cooperativa Arrocera de San Salvador Ltda.</text>
+          </svg>
+        </div>
+      `;
+    }
+
+    function setupPwaManifestAndIcon() {
+      try {
+        const c = document.createElement('canvas');
+        c.width = 192;
+        c.height = 192;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = '#0f172a';
+        ctx.fillRect(0, 0, 192, 192);
+        ctx.fillStyle = '#fbbf24';
+        ctx.beginPath();
+        ctx.arc(96, 96, 76, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#0f172a';
+        ctx.font = 'bold 42px sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('CASS', 96, 86);
+        ctx.font = 'bold 20px sans-serif';
+        ctx.fillText('QR MAP', 96, 124);
+
+        const iconUrl = customLogoDataUrl || c.toDataURL('image/png');
+        const appleIcon = document.getElementById('appleTouchIcon');
+        const favIcon = document.getElementById('appFavicon');
+        if (appleIcon) appleIcon.href = iconUrl;
+        if (favIcon) favIcon.href = iconUrl;
+
+        const manifest = {
+          name: 'Mapeo Eléctrico QR · CASS',
+          short_name: 'CASS QR',
+          start_url: '.',
+          display: 'standalone',
+          background_color: '#0f172a',
+          theme_color: '#0f172a',
+          icons: [{ src: iconUrl, sizes: '192x192', type: 'image/png' }]
+        };
+        const blob = new Blob([JSON.stringify(manifest)], { type: 'application/manifest+json' });
+        const manifestEl = document.getElementById('dynamicManifest');
+        if (manifestEl) manifestEl.href = URL.createObjectURL(blob);
+      } catch (e) {}
+    }
+
+    window.addEventListener('beforeinstallprompt', (e) => {
+      e.preventDefault();
+      deferredInstallPrompt = e;
+      renderApp();
+    });
+
+    function triggerInstallApp() {
+      if (deferredInstallPrompt) {
+        deferredInstallPrompt.prompt();
+        deferredInstallPrompt.userChoice.then(() => {
+          deferredInstallPrompt = null;
+        });
+      } else {
+        showToast('En el navegador tocá ⋮ (o Compartir) y elegí "Instalar aplicación" o "Agregar a inicio".');
+      }
+    }
+
+    function loadUserSession() {
+      try {
+        const raw = localStorage.getItem(SESSION_STORAGE_KEY);
+        return raw ? JSON.parse(raw) : null;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    function saveUserSession(sessionObj) {
+      currentUserSession = sessionObj;
+      try {
+        if (sessionObj) {
+          localStorage.setItem(SESSION_STORAGE_KEY, JSON.stringify(sessionObj));
+        } else {
+          localStorage.removeItem(SESSION_STORAGE_KEY);
+        }
+      } catch (e) {}
+    }
+
+    function logoutUser() {
+      saveUserSession(null);
+      closeModal();
+      renderApp();
+    }
+
+    function isSupervisor() {
+      return Boolean(currentUserSession && currentUserSession.role === 'admin' && !currentUserSession.mustChangePassword);
+    }
+
+    function loadStoredMapImage() {
+      try {
+        const img = localStorage.getItem(MAP_STORAGE_KEY) || '';
+        const lbl = localStorage.getItem(MAP_STORAGE_KEY + '_label') || '';
+        if (img && lbl) {
+          setTimeout(() => { plantMapSourceLabel = lbl; }, 0);
+        }
+        return img;
+      } catch (e) {
+        return '';
+      }
+    }
+
+    async function handleLogoUpload(file) {
+      if (!file) return;
+      try {
+        const compressed = await compressImageFile(file, 480, 0.9);
+        customLogoDataUrl = compressed;
+        localStorage.setItem(LOGO_STORAGE_KEY, compressed);
+        setupPwaManifestAndIcon();
+        renderApp();
+        showToast('Logo oficial CASS guardado.');
+      } catch (e) {
+        showToast('No se pudo procesar el archivo de logo.');
+      }
+    }
+
+    // =========================================================================
+    // NAVEGACIÓN Y ESCÁNER QR CON CÁMARA
+    // =========================================================================
+    function navigateTo(view, boardId = null) {
+      stopQrCamera();
+      uiState.view = view;
+      if (boardId) {
+        uiState.selectedBoardId = boardId;
+        uiState.boardTab = 'esquema';
+      }
+      try {
+        if (view === 'board' && boardId) {
+          history.replaceState(null, '', '#tablero/' + encodeURIComponent(boardId));
+        } else {
+          history.replaceState(null, '', '#');
+        }
+      } catch (e) {}
+      renderApp();
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function openBoardOnMap(boardId) {
+      uiState.placingBoardId = boardId || '';
+      navigateTo('map');
+    }
+
+    function openQrScannerModal() {
+      openModal('Escanear Código QR del Tablero', `
+        <div class="space-y-4">
+          <div id="qrReaderContainer" class="w-full rounded-2xl overflow-hidden bg-slate-900 min-h-[240px] flex items-center justify-center text-slate-300 text-xs p-4 text-center">
+            Iniciando cámara...
+          </div>
+          <div class="flex flex-wrap gap-2 justify-between items-center pt-1">
+            <label class="cursor-pointer inline-flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold">
+              🖼️ Leer QR desde foto
+              <input type="file" id="qrImageFileInput" accept="image/*" class="hidden" />
+            </label>
+            <button type="button" id="btnManualBoardCode" class="px-3.5 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold">
+              ⌨️ Ingresar código manual
+            </button>
+          </div>
+        </div>
+      `);
+
+      const imgInput = document.getElementById('qrImageFileInput');
+      if (imgInput) {
+        imgInput.addEventListener('change', async (ev) => {
+          const file = ev.target.files && ev.target.files[0];
+          if (!file || typeof Html5Qrcode === 'undefined') return;
+          try {
+            const tempScanner = new Html5Qrcode('qrReaderContainer');
+            const decoded = await tempScanner.scanFile(file, true);
+            handleQrDecoded(decoded);
+          } catch (err) {
+            showToast('No se detectó un QR válido en esa imagen.');
+          }
+        });
+      }
+
+      const manualBtn = document.getElementById('btnManualBoardCode');
+      if (manualBtn) {
+        manualBtn.addEventListener('click', () => {
+          const code = prompt('Ingresá el Código / ID del tablero (ej: TGP-01):');
+          if (code) handleQrDecoded(code.trim());
+        });
+      }
+
+      setTimeout(() => startQrCamera(), 200);
+    }
+
+    async function startQrCamera() {
+      const container = document.getElementById('qrReaderContainer');
+      if (!container) return;
+      if (typeof Html5Qrcode === 'undefined') {
+        container.innerHTML = 'La librería de cámara aún está cargando. Podés usar "Leer QR desde foto" o ingresar el código manual.';
+        return;
+      }
+      try {
+        await stopQrCamera();
+        html5QrCodeInstance = new Html5Qrcode('qrReaderContainer');
+        isCameraScanning = true;
+        await html5QrCodeInstance.start(
+          { facingMode: 'environment' },
+          { fps: 10, qrbox: { width: 220, height: 220 } },
+          (decodedText) => {
+            handleQrDecoded(decodedText);
+          },
+          () => {}
+        );
+      } catch (err) {
+        isCameraScanning = false;
+        container.innerHTML = `
+          <div class="space-y-2">
+            <p class="font-bold text-amber-400">No se pudo abrir la cámara en vivo</p>
+            <p class="text-[11px] text-slate-300">Verificá los permisos del navegador o usá el botón <strong>"Leer QR desde foto"</strong> de abajo.</p>
+          </div>
+        `;
+      }
+    }
+
+    async function stopQrCamera() {
+      if (html5QrCodeInstance && isCameraScanning) {
+        try {
+          await html5QrCodeInstance.stop();
+          html5QrCodeInstance.clear();
+        } catch (e) {}
+      }
+      isCameraScanning = false;
+    }
+
+    function handleQrDecoded(rawText) {
+      stopQrCamera();
+      let extractedId = String(rawText || '').trim();
+      if (extractedId.includes('#tablero/')) {
+        extractedId = decodeURIComponent(extractedId.split('#tablero/')[1]).trim();
+      }
+      const found = appData.boards.find(b => b.id.toLowerCase() === extractedId.toLowerCase());
+      closeModal();
+      if (found) {
+        showToast(`Tablero detectado: ${found.id}`);
+        navigateTo('board', found.id);
+      } else {
+        showToast(`Código "${extractedId}" no registrado aún.`);
+        openBoardModal(null, extractedId);
+      }
+    }
+
+    // =========================================================================
+    // CREACIÓN Y MODIFICACIÓN DE TABLEROS (CON FOTO REAL Y 19 SECTORES CASS)
+    // =========================================================================
+    function buildSectorOptionsHtml(selectedSector) {
+      const options = [...CASS_SECTORS];
+      if (selectedSector && !options.includes(selectedSector)) {
+        options.unshift(selectedSector);
+      }
+      return options
+        .map(sec => `<option value="${escapeHtml(sec)}" ${sec === selectedSector ? 'selected' : ''}>${escapeHtml(sec)}</option>`)
+        .join('');
+    }
+
+    function openBoardModal(editId = null, prefillId = '') {
+      const board = editId ? appData.boards.find(b => b.id === editId) : null;
+      if (board && !isSupervisor()) {
+        showToast('Solo el Supervisor puede modificar tableros ya creados.');
+        return;
+      }
+      uiState.draftBoardPhoto = board && board.photo ? board.photo : '';
+      uiState.draftAddFirstLoad = false;
+
+      openModal(
+        board ? `Modificar Tablero · ${board.id}` : 'Nuevo Tablero Eléctrico · CASS',
+        `
+          <form id="boardForm" class="space-y-4">
+            <!-- Foto real del tablero -->
+            <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-extrabold text-slate-800">📸 Foto del Tablero (Opcional)</span>
+                ${uiState.draftBoardPhoto ? `<button type="button" id="btnRemoveDraftPhoto" class="text-[11px] font-bold text-red-600 hover:underline">Quitar foto</button>` : ''}
+              </div>
+              <div id="boardPhotoPreviewBox"></div>
+              <div class="grid grid-cols-2 gap-2">
+                <label class="cursor-pointer flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-xs">
+                  📸 Sacar Foto
+                  <input type="file" id="inputBoardCamera" accept="image/*" capture="environment" class="hidden" />
+                </label>
+                <label class="cursor-pointer flex items-center justify-center gap-1.5 py-2.5 px-3 rounded-xl bg-white hover:bg-slate-100 text-slate-800 border border-slate-300 text-xs font-bold">
+                  🖼️ Galería
+                  <input type="file" id="inputBoardGallery" accept="image/*" class="hidden" />
+                </label>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Código / ID del Tablero *</label>
+                <input type="text" name="id" required placeholder="Ej: TGP-01" value="${escapeHtml(board ? board.id : prefillId)}"
+                  class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-mono-tech uppercase focus:ring-2 focus:ring-amber-400 outline-none" />
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Sector / Ubicación CASS *</label>
+                <select name="sector" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white focus:ring-2 focus:ring-amber-400 outline-none">
+                  ${buildSectorOptionsHtml(board ? board.sector : CASS_SECTORS[0])}
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Nombre Descriptivo *</label>
+              <input type="text" name="name" required placeholder="Ej: Tablero General Molino Arrocero" value="${escapeHtml(board ? board.name : '')}"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:ring-2 focus:ring-amber-400 outline-none" />
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Alimentado desde</label>
+                <input type="text" name="fedFrom" placeholder="Ej: Transformador 1" value="${escapeHtml(board ? board.fedFrom : '')}"
+                  class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:ring-2 focus:ring-amber-400 outline-none" />
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Tensión Nominal</label>
+                <select name="voltage" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white focus:ring-2 focus:ring-amber-400 outline-none">
+                  ${['3x380V + N', '3x380V', '220V Monofásico', '24V CC / Comando'].map(v =>
+                    `<option value="${v}" ${(board && board.voltage === v) ? 'selected' : ''}>${v}</option>`
+                  ).join('')}
+                </select>
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Interruptor General</label>
+                <input type="text" name="mainBreaker" placeholder="Ej: TM 3x250A" value="${escapeHtml(board ? board.mainBreaker : '')}"
+                  class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:ring-2 focus:ring-amber-400 outline-none" />
+              </div>
+            </div>
+
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Observaciones Técnicas</label>
+              <textarea name="notes" rows="2" placeholder="Estado del gabinete, cerradura, puesta a tierra, etc."
+                class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm focus:ring-2 focus:ring-amber-400 outline-none">${escapeHtml(board ? board.notes : '')}</textarea>
+            </div>
+
+            <label class="flex items-center gap-2.5 p-3 rounded-xl bg-slate-50 border border-slate-200 cursor-pointer">
+              <input type="checkbox" name="hasTerminals" ${board && board.hasTerminals ? 'checked' : ''} class="w-4 h-4 accent-amber-500 rounded" />
+              <span class="text-xs font-semibold text-slate-700">Habilitar pestaña opcional de <strong>Borneras / Conectores</strong> en este tablero</span>
+            </label>
+
+            ${board ? `
+              <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold text-amber-900">¿Necesitás agregar nuevas cargas a este tablero?</span>
+                <button type="button" id="btnSaveAndAddLoad" class="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold whitespace-nowrap">
+                  + Guardar y Agregar Carga
+                </button>
+              </div>
+            ` : ''}
+
+            <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
+              <button type="button" data-action="close-modal" class="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold">
+                Cancelar
+              </button>
+              <button type="submit" class="px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold shadow-sm">
+                ${board ? 'Guardar Cambios' : 'Crear Tablero'}
+              </button>
+            </div>
+          </form>
+        `
+      );
+
+      updateDraftPhotoPreview();
+
+      const handlePhotoInput = async (ev) => {
+        const file = ev.target.files && ev.target.files[0];
+        if (!file) return;
+        try {
+          uiState.draftBoardPhoto = await compressImageFile(file, 960, 0.76);
+          updateDraftPhotoPreview();
+          showToast('Foto adjuntada al tablero.');
+        } catch (err) {
+          showToast('No se pudo cargar la imagen.');
+        }
+      };
+
+      const camIn = document.getElementById('inputBoardCamera');
+      const galIn = document.getElementById('inputBoardGallery');
+      if (camIn) camIn.addEventListener('change', handlePhotoInput);
+      if (galIn) galIn.addEventListener('change', handlePhotoInput);
+
+      const rmBtn = document.getElementById('btnRemoveDraftPhoto');
+      if (rmBtn) {
+        rmBtn.addEventListener('click', () => {
+          uiState.draftBoardPhoto = '';
+          updateDraftPhotoPreview();
+        });
+      }
+
+      const saveAndLoadBtn = document.getElementById('btnSaveAndAddLoad');
+      if (saveAndLoadBtn) {
+        saveAndLoadBtn.addEventListener('click', () => {
+          uiState.draftAddFirstLoad = true;
+          document.getElementById('boardForm').requestSubmit();
+        });
+      }
+
+      document.getElementById('boardForm').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const newId = String(fd.get('id') || '').trim().toUpperCase();
+        const name = String(fd.get('name') || '').trim();
+        const sector = String(fd.get('sector') || '').trim();
+        if (!newId || !name || !sector) {
+          showToast('Completá Código, Nombre y Sector.');
+          return;
+        }
+
+        const duplicate = appData.boards.find(b => b.id.toUpperCase() === newId && b.id !== editId);
+        if (duplicate) {
+          showToast(`Ya existe un tablero con el código ${newId}.`);
+          return;
+        }
+
+        const payload = {
+          id: newId,
+          name,
+          sector,
+          fedFrom: String(fd.get('fedFrom') || '').trim(),
+          voltage: String(fd.get('voltage') || '3x380V + N'),
+          mainBreaker: String(fd.get('mainBreaker') || '').trim(),
+          notes: String(fd.get('notes') || '').trim(),
+          hasTerminals: fd.get('hasTerminals') === 'on',
+          photo: uiState.draftBoardPhoto || '',
+          updatedAt: todayISO(),
+          updatedBy: currentUserSession ? currentUserSession.legajo : ''
+        };
+
+        if (board) {
+          Object.assign(board, payload);
+          saveData();
+          closeModal();
+          uiState.selectedBoardId = board.id;
+          showToast(`Tablero ${board.id} actualizado.`);
+          if (uiState.draftAddFirstLoad) {
+            uiState.draftAddFirstLoad = false;
+            openLoadModal(board.id);
+          } else {
+            renderApp();
+          }
+        } else {
+          const newBoard = {
+            ...payload,
+            createdAt: todayISO(),
+            createdBy: currentUserSession ? `${currentUserSession.nombre} (${currentUserSession.legajo})` : '',
+            mapPos: null,
+            loads: [],
+            terminals: [],
+            measurements: []
+          };
+          appData.boards.push(newBoard);
+          saveData();
+          closeModal();
+          showToast(`Tablero ${newBoard.id} creado.`);
+          navigateTo('board', newBoard.id);
+        }
+      });
+    }
+
+    function updateDraftPhotoPreview() {
+      const box = document.getElementById('boardPhotoPreviewBox');
+      if (!box) return;
+      if (uiState.draftBoardPhoto) {
+        box.innerHTML = `
+          <div class="relative rounded-xl overflow-hidden border border-slate-300 bg-slate-900">
+            <img src="${uiState.draftBoardPhoto}" alt="Vista previa tablero" class="w-full max-h-44 object-cover" />
+          </div>
+        `;
+      } else {
+        box.innerHTML = `<p class="text-[11px] text-slate-500">Todavía no hay foto adjunta. Podés sacarla con la cámara del celular o subirla desde galería.</p>`;
+      }
+    }
+
+    function openPhotoViewerModal(board) {
+      if (!board || !board.photo) return;
+      openModal(`Foto · ${board.id} (${board.sector})`, `
+        <div class="space-y-3">
+          <img src="${board.photo}" alt="Foto ${escapeHtml(board.id)}" class="w-full rounded-2xl border border-slate-200 object-contain max-h-[70vh] bg-slate-950" />
+          <div class="flex justify-between items-center text-xs text-slate-600">
+            <span>${escapeHtml(board.name)}</span>
+            <button type="button" data-edit-board="${escapeHtml(board.id)}" class="px-3 py-1.5 rounded-lg bg-slate-900 text-white font-bold">Cambiar Foto</button>
+          </div>
+        </div>
+      `);
+    }
+
+    function deleteBoard(boardId) {
+      if (!isSupervisor()) {
+        showToast('Solo el Supervisor puede eliminar tableros.');
+        return;
+      }
+      const idx = appData.boards.findIndex(b => b.id === boardId);
+      if (idx === -1) return;
+      appData.boards.splice(idx, 1);
+      saveData();
+      showToast(`Tablero ${boardId} eliminado.`);
+      navigateTo('home');
+    }
+
+    // =========================================================================
+    // REPORTE PDF DE SUPERVISIÓN (EXCLUSIVO SUPERVISOR / JEFE)
+    // =========================================================================
+    function openSupervisorReportModal() {
+      if (!isSupervisor()) {
+        showToast('Acceso exclusivo para Supervisión.');
+        return;
+      }
+      const totalLoads = appData.boards.reduce((acc, b) => acc + (b.loads ? b.loads.length : 0), 0);
+      openModal('Reporte Ejecutivo PDF · Supervisión CASS', `
+        <div class="space-y-4 text-xs">
+          <div class="p-3.5 rounded-xl bg-amber-50 border border-amber-200 space-y-1">
+            <p class="font-extrabold text-amber-950">📋 Resumen General de Planta</p>
+            <p class="text-amber-900">
+              Tableros registrados: <strong>${appData.boards.length}</strong> · Circuitos/cargas totales: <strong>${totalLoads}</strong>
+            </p>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block font-bold text-slate-700 mb-1">Filtrar por Sector CASS</label>
+              <select id="reportSectorSelect" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 bg-white font-semibold">
+                <option value="TODOS">Todos los sectores (${appData.boards.length} tableros)</option>
+                ${CASS_SECTORS.map(sec => `<option value="${escapeHtml(sec)}">${escapeHtml(sec)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="flex flex-col justify-end gap-2">
+              <label class="flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" id="reportIncludePhotos" checked class="w-4 h-4 accent-amber-500" />
+                <span class="font-semibold text-slate-700">Incluir fotos de tableros</span>
+              </label>
+              <label class="flex items-center gap-2 cursor-pointer">
+                <input type="checkbox" id="reportIncludeMeasurements" checked class="w-4 h-4 accent-amber-500" />
+                <span class="font-semibold text-slate-700">Incluir última medición</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600">
+            Al tocar <strong>Generar / Imprimir PDF</strong>, elegí <em>"Guardar como PDF"</em> en el cuadro de impresión de tu celular o computadora para descargar el informe oficial firmado.
+          </div>
+
+          <div class="flex justify-end gap-2 pt-2 border-t border-slate-100">
+            <button type="button" data-action="close-modal" class="px-4 py-2.5 rounded-xl bg-slate-100 text-slate-700 font-bold">Cancelar</button>
+            <button type="button" id="btnGenerateSupervisorPdf" class="px-5 py-2.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-300 font-extrabold shadow-sm">
+              🖨️ Generar / Imprimir PDF
+            </button>
+          </div>
+        </div>
+      `);
+
+      const genBtn = document.getElementById('btnGenerateSupervisorPdf');
+      if (genBtn) {
+        genBtn.addEventListener('click', () => {
+          const sectorVal = document.getElementById('reportSectorSelect').value;
+          const includePhotos = document.getElementById('reportIncludePhotos').checked;
+          const includeMeas = document.getElementById('reportIncludeMeasurements').checked;
+          printSupervisorPdfReport(sectorVal, includePhotos, includeMeas);
+        });
+      }
+    }
+
+    function printSupervisorPdfReport(sectorFilter = 'TODOS', includePhotos = true, includeMeas = true) {
+      const boards = appData.boards.filter(b => sectorFilter === 'TODOS' || b.sector === sectorFilter);
+      if (boards.length === 0) {
+        showToast('No hay tableros registrados para ese filtro.');
+        return;
+      }
+
+      const supervisorLabel = currentUserSession ? `${currentUserSession.nombre} (Leg. ${currentUserSession.legajo})` : 'Supervisión CASS';
+      const nowStr = new Date().toLocaleString('es-AR');
+      const totalLoads = boards.reduce((sum, b) => sum + (b.loads ? b.loads.length : 0), 0);
+
+      const boardsHtml = boards.map((b, idx) => {
+        const lastMeas = (b.measurements && b.measurements.length > 0) ? b.measurements[0] : null;
+        return `
+          <div class="print-page-break" style="border: 1.5px solid #cbd5e1; border-radius: 10px; padding: 14px; margin-bottom: 16px; background: #ffffff;">
+            <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; border-bottom: 1px solid #e2e8f0; padding-bottom: 10px;">
+              <div>
+                <div style="display: inline-block; background: #0f172a; color: #fbbf24; font-family: monospace; font-weight: 800; font-size: 13px; padding: 2px 8px; border-radius: 5px;">
+                  ${idx + 1}. ${escapeHtml(b.id)}
+                </div>
+                <span style="font-size: 11px; font-weight: 700; color: #92400e; background: #fef3c7; padding: 2px 8px; border-radius: 5px; margin-left: 6px;">
+                  Sector: ${escapeHtml(b.sector)}
+                </span>
+                <h3 style="margin: 6px 0 2px 0; font-size: 15px; font-weight: 800; color: #0f172a;">${escapeHtml(b.name)}</h3>
+                <p style="margin: 0; font-size: 11px; color: #475569;">
+                  <strong>Tensión:</strong> ${escapeHtml(b.voltage)} ·
+                  <strong>Int. General:</strong> ${escapeHtml(b.mainBreaker || '-')} ·
+                  <strong>Alimentado desde:</strong> ${escapeHtml(b.fedFrom || '-')}
+                </p>
+                <p style="margin: 3px 0 0 0; font-size: 10px; color: #64748b;">
+                  Registrado por: ${escapeHtml(b.createdBy || b.updatedBy || 'Mantenimiento CASS')} · Actualizado: ${escapeHtml(b.updatedAt || todayISO())}
+                </p>
+              </div>
+              ${(includePhotos && b.photo) ? `
+                <img src="${b.photo}" style="width: 115px; height: 86px; object-fit: cover; border-radius: 8px; border: 1px solid #cbd5e1;" />
+              ` : ''}
+            </div>
+
+            ${b.notes ? `<p style="margin: 8px 0 0 0; font-size: 11px; color: #334155; background: #f8fafc; padding: 6px 8px; border-radius: 6px;"><strong>Obs.:</strong> ${escapeHtml(b.notes)}</p>` : ''}
+
+            <div style="margin-top: 10px;">
+              <p style="margin: 0 0 5px 0; font-size: 11px; font-weight: 800; color: #1e293b;">Circuitos y Cargas Conectadas (${b.loads.length})</p>
+              ${b.loads.length === 0 ? `<p style="font-size: 11px; color: #64748b; margin: 0;">Sin cargas registradas en este tablero.</p>` : `
+                <table style="width: 100%; border-collapse: collapse; font-size: 10.5px;">
+                  <thead>
+                    <tr style="background: #f1f5f9; text-align: left;">
+                      <th style="border: 1px solid #cbd5e1; padding: 4px 6px;">Circ.</th>
+                      <th style="border: 1px solid #cbd5e1; padding: 4px 6px;">Equipo / Carga</th>
+                      <th style="border: 1px solid #cbd5e1; padding: 4px 6px;">Tipo</th>
+                      <th style="border: 1px solid #cbd5e1; padding: 4px 6px;">Potencia</th>
+                      <th style="border: 1px solid #cbd5e1; padding: 4px 6px;">Protección</th>
+                      <th style="border: 1px solid #cbd5e1; padding: 4px 6px;">Cable</th>
+                      <th style="border: 1px solid #cbd5e1; padding: 4px 6px;">Estado</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${b.loads.map(l => `
+                      <tr>
+                        <td style="border: 1px solid #cbd5e1; padding: 4px 6px; font-family: monospace; font-weight: 700;">${escapeHtml(l.code)}</td>
+                        <td style="border: 1px solid #cbd5e1; padding: 4px 6px; font-weight: 600;">${escapeHtml(l.name)}</td>
+                        <td style="border: 1px solid #cbd5e1; padding: 4px 6px;">${escapeHtml(l.type)}</td>
+                        <td style="border: 1px solid #cbd5e1; padding: 4px 6px;">${escapeHtml(l.power || '-')}</td>
+                        <td style="border: 1px solid #cbd5e1; padding: 4px 6px;">${escapeHtml(l.protection || '-')}</td>
+                        <td style="border: 1px solid #cbd5e1; padding: 4px 6px;">${escapeHtml(l.cable || '-')}</td>
+                        <td style="border: 1px solid #cbd5e1; padding: 4px 6px;">${escapeHtml(l.status)}</td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              `}
+            </div>
+
+            ${(includeMeas && lastMeas) ? `
+              <div style="margin-top: 8px; padding: 6px 8px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; font-size: 10.5px;">
+                <strong>Última Medición (${escapeHtml(lastMeas.date)} · ${escapeHtml(lastMeas.tech || '-')}):</strong>
+                L1: ${escapeHtml(lastMeas.i1 || '-')} A | L2: ${escapeHtml(lastMeas.i2 || '-')} A | L3: ${escapeHtml(lastMeas.i3 || '-')} A |
+                Tensión: ${escapeHtml(lastMeas.voltage || '-')} | Temp: ${escapeHtml(lastMeas.temp || '-')}
+              </div>
+            ` : ''}
+          </div>
+        `;
+      }).join('');
+
+      closeModal();
+      const printArea = document.getElementById('printArea');
+      printArea.innerHTML = `
+        <div style="font-family: 'Inter', sans-serif; padding: 20px; max-width: 900px; margin: 0 auto;">
+          <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 3px solid #0f172a; padding-bottom: 12px; margin-bottom: 16px;">
+            <div>
+              <div style="font-size: 18px; font-weight: 900; color: #1e3a8a;">COOPERATIVA ARROCERA DE SAN SALVADOR LTDA. (CASS)</div>
+              <div style="font-size: 13px; font-weight: 700; color: #0f172a;">REPORTE TÉCNICO DE MAPEO ELÉCTRICO DE TABLEROS</div>
+              <div style="font-size: 11px; color: #475569; margin-top: 2px;">
+                Sector: <strong>${escapeHtml(sectorFilter)}</strong> · Tableros: <strong>${boards.length}</strong> · Cargas totales: <strong>${totalLoads}</strong>
+              </div>
+            </div>
+            <div style="text-align: right; font-size: 10.5px; color: #334155;">
+              <div><strong>Emitido por:</strong> ${escapeHtml(supervisorLabel)}</div>
+              <div><strong>Fecha y hora:</strong> ${escapeHtml(nowStr)}</div>
+            </div>
+          </div>
+
+          ${boardsHtml}
+
+          <div style="margin-top: 24px; padding-top: 12px; border-top: 1px solid #cbd5e1; display: flex; justify-content: space-between; font-size: 11px; color: #475569;">
+            <span>Área de Mantenimiento · CASS</span>
+            <span>Firma Supervisión: ___________________________</span>
+          </div>
+        </div>
+      `;
+      printArea.classList.remove('hidden');
+      setTimeout(() => {
+        window.print();
+        printArea.classList.add('hidden');
+      }, 250);
+    }
+
+    // =========================================================================
+    // RESPALDO JSON Y EXCEL
+    // =========================================================================
+    function openBackupModal() {
+      if (!isSupervisor()) {
+        showToast('Acceso exclusivo para Supervisión.');
+        return;
+      }
+      openModal('Panel de Supervisión, Reporte PDF y Respaldo', `
+        <div class="space-y-4 text-xs">
+          <div class="p-3.5 rounded-xl bg-amber-50 border border-amber-300 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <p class="font-extrabold text-amber-950">📄 Reporte Oficial de Supervisión (PDF)</p>
+              <button type="button" id="btnOpenSupReportFromModal" class="px-3.5 py-2 rounded-xl bg-slate-900 text-amber-300 font-extrabold shadow-2xs">🖨️ Reporte PDF</button>
+            </div>
+            <p class="text-amber-900">Generá e imprimí el informe técnico completo de todos los tableros, fotos, cargas y mediciones cargadas por mantenimiento.</p>
+          </div>
+
+          <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+            <p class="font-bold text-slate-800">1. Exportar / Importar Base de Datos</p>
+            <div class="flex flex-wrap gap-2">
+              <button type="button" id="btnExportJson" class="px-3.5 py-2 rounded-xl bg-slate-900 text-white font-bold">⬇️ Descargar Respaldo (.json)</button>
+              <button type="button" id="btnExportExcel" class="px-3.5 py-2 rounded-xl bg-emerald-600 text-white font-bold">📊 Exportar a Excel (.xlsx)</button>
+              <label class="cursor-pointer px-3.5 py-2 rounded-xl bg-white border border-slate-300 font-bold text-slate-800">
+                ⬆️ Importar (.json / .xlsx)
+                <input type="file" id="inputImportBackup" accept=".json,.xlsx,.xls" class="hidden" />
+              </label>
+            </div>
+          </div>
+
+          <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+            <p class="font-bold text-slate-800">2. Logo Oficial CASS (.png)</p>
+            <label class="inline-block cursor-pointer px-3.5 py-2 rounded-xl bg-white border border-slate-300 font-bold text-slate-800">
+              🖼️ Subir archivo logo CASS.png
+              <input type="file" id="inputModalLogo" accept="image/*" class="hidden" />
+            </label>
+          </div>
+
+          <div class="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <p class="font-bold text-slate-800">3. Usuarios Registrados (Supervisión y Mantenimiento)</p>
+              <button type="button" id="btnOpenUsersManager" class="px-3 py-1.5 rounded-lg bg-amber-400 text-slate-950 font-extrabold">👥 Ver / Gestionar Usuarios</button>
+            </div>
+            <p class="text-slate-600">Revisá los usuarios creados por mantenimiento, blanqueá claves o administrá accesos.</p>
+          </div>
+
+          <div class="p-3.5 rounded-xl bg-red-50 border border-red-200 flex items-center justify-between">
+            <span class="font-bold text-red-800">Reiniciar aplicación en cero (Supervisor)</span>
+            <button type="button" id="btnResetAllData" class="px-3 py-1.5 rounded-lg bg-red-600 text-white font-bold">Borrar todo</button>
+          </div>
+        </div>
+      `);
+
+      const repModalBtn = document.getElementById('btnOpenSupReportFromModal');
+      if (repModalBtn) {
+        repModalBtn.addEventListener('click', () => openSupervisorReportModal());
+      }
+
+      document.getElementById('btnExportJson').addEventListener('click', () => {
+        const fullBackup = {
+          boards: appData.boards,
+          authorizedUsers,
+          plantMap: plantMapDataUrl ? { dataUrl: plantMapDataUrl, label: plantMapSourceLabel } : null,
+          exportedAt: new Date().toISOString()
+        };
+        const blob = new Blob([JSON.stringify(fullBackup, null, 2)], { type: 'application/json' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = `CASS_Mapeo_Electrico_${todayISO()}.json`;
+        a.click();
+        showToast('Respaldo completo (.json) descargado con usuarios y mapa.');
+      });
+
+      document.getElementById('btnExportExcel').addEventListener('click', () => {
+        if (typeof XLSX === 'undefined') {
+          showToast('Cargando módulo Excel, intentá en 2 segundos.');
+          return;
+        }
+        const rows = [];
+        appData.boards.forEach(b => {
+          if (b.loads.length === 0) {
+            rows.push({
+              Tablero_ID: b.id,
+              Nombre_Tablero: b.name,
+              Sector: b.sector,
+              Alimentado_Desde: b.fedFrom,
+              Tension: b.voltage,
+              Circuito: '',
+              Carga: '',
+              Tipo: '',
+              Potencia: '',
+              Proteccion: '',
+              Cable: '',
+              Estado: ''
+            });
+          } else {
+            b.loads.forEach(l => {
+              rows.push({
+                Tablero_ID: b.id,
+                Nombre_Tablero: b.name,
+                Sector: b.sector,
+                Alimentado_Desde: b.fedFrom,
+                Tension: b.voltage,
+                Circuito: l.code,
+                Carga: l.name,
+                Tipo: l.type,
+                Potencia: l.power,
+                Proteccion: l.protection,
+                Cable: l.cable,
+                Estado: l.status
+              });
+            });
+          }
+        });
+        const ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{ Tablero_ID: 'SIN DATOS' }]);
+        const wb = XLSX.utils.book_new();
+        XLSX.utils.book_append_sheet(wb, ws, 'Tableros_CASS');
+        XLSX.writeFile(wb, `CASS_Tableros_${todayISO()}.xlsx`);
+      });
+
+      document.getElementById('inputImportBackup').addEventListener('change', (ev) => {
+        const file = ev.target.files && ev.target.files[0];
+        if (!file) return;
+        const reader = new FileReader();
+        if (file.name.toLowerCase().endsWith('.json')) {
+          reader.onload = async (e) => {
+            try {
+              const parsed = JSON.parse(e.target.result);
+              if (parsed && Array.isArray(parsed.boards)) {
+                appData = { boards: parsed.boards };
+                saveData();
+                if (Array.isArray(parsed.authorizedUsers) && parsed.authorizedUsers.length > 0) {
+                  authorizedUsers = parsed.authorizedUsers;
+                  saveAuthorizedUsers();
+                }
+                if (parsed.plantMap && parsed.plantMap.dataUrl) {
+                  await persistPlantMapPermanent(parsed.plantMap.dataUrl, parsed.plantMap.label || 'Plano restaurado de respaldo');
+                }
+                closeModal();
+                navigateTo('home');
+                showToast(`Importados ${appData.boards.length} tableros, usuarios y mapa.`);
+              }
+            } catch (err) {
+              showToast('Archivo JSON inválido.');
+            }
+          };
+          reader.readAsText(file);
+        } else if (typeof XLSX !== 'undefined') {
+          reader.onload = (e) => {
+            try {
+              const wb = XLSX.read(e.target.result, { type: 'array' });
+              const sheet = wb.Sheets[wb.SheetNames[0]];
+              const rows = XLSX.utils.sheet_to_json(sheet);
+              const mapById = new Map();
+              rows.forEach(r => {
+                const id = String(r.Tablero_ID || r.ID || '').trim().toUpperCase();
+                if (!id) return;
+                if (!mapById.has(id)) {
+                  mapById.set(id, {
+                    id,
+                    name: String(r.Nombre_Tablero || r.Nombre || id),
+                    sector: String(r.Sector || CASS_SECTORS[0]),
+                    fedFrom: String(r.Alimentado_Desde || ''),
+                    voltage: String(r.Tension || '3x380V + N'),
+                    mainBreaker: '',
+                    notes: '',
+                    hasTerminals: false,
+                    photo: '',
+                    mapPos: null,
+                    loads: [],
+                    terminals: [],
+                    measurements: []
+                  });
+                }
+                const loadName = String(r.Carga || '').trim();
+                if (loadName) {
+                  mapById.get(id).loads.push({
+                    id: 'L-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6),
+                    code: String(r.Circuito || 'C-01'),
+                    name: loadName,
+                    type: String(r.Tipo || 'Motor Trifásico'),
+                    power: String(r.Potencia || ''),
+                    protection: String(r.Proteccion || ''),
+                    cable: String(r.Cable || ''),
+                    status: String(r.Estado || 'Operativo')
+                  });
+                }
+              });
+              appData.boards = Array.from(mapById.values());
+              saveData();
+              closeModal();
+              navigateTo('home');
+              showToast(`Importados ${appData.boards.length} tableros desde Excel.`);
+            } catch (err) {
+              showToast('No se pudo leer el archivo Excel.');
+            }
+          };
+          reader.readAsArrayBuffer(file);
+        }
+      });
+
+      document.getElementById('inputModalLogo').addEventListener('change', (ev) => {
+        const file = ev.target.files && ev.target.files[0];
+        if (file) {
+          handleLogoUpload(file);
+          closeModal();
+        }
+      });
+
+      const usersMgrBtn = document.getElementById('btnOpenUsersManager');
+      if (usersMgrBtn) {
+        usersMgrBtn.addEventListener('click', () => openUsersManagerModal());
+      }
+
+      const resetAllBtn = document.getElementById('btnResetAllData');
+      if (resetAllBtn) {
+        resetAllBtn.addEventListener('click', () => {
+          appData = { boards: [] };
+          saveData();
+          closeModal();
+          navigateTo('home');
+          showToast('Base de datos reiniciada.');
+        });
+      }
+    }
+
+    // =========================================================================
+    // CARGAS / CIRCUITOS, BORNERAS Y MEDICIONES
+    // =========================================================================
+    function openLoadModal(boardId, editLoadId = null) {
+      const board = appData.boards.find(b => b.id === boardId);
+      if (!board) return;
+      const existing = editLoadId ? board.loads.find(l => l.id === editLoadId) : null;
+      if (existing && !isSupervisor()) {
+        showToast('Solo el Supervisor puede editar cargas ya registradas.');
+        return;
+      }
+
+      openModal(existing ? `Editar Carga · ${existing.code}` : `Agregar Carga / Circuito · ${board.id}`, `
+        <form id="loadForm" class="space-y-3">
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">N° Circuito / Térmica *</label>
+              <input type="text" name="code" required placeholder="Ej: Q1 / C-01" value="${escapeHtml(existing ? existing.code : `C-${String(board.loads.length + 1).padStart(2, '0')}`)}"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-mono-tech uppercase" />
+            </div>
+            <div class="sm:col-span-2">
+              <label class="block text-xs font-bold text-slate-700 mb-1">Equipo / Carga Alimentada *</label>
+              <input type="text" name="name" required placeholder="Ej: Motor Elevador Cangilones N° 2" value="${escapeHtml(existing ? existing.name : '')}"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Tipo de Carga</label>
+              <select name="type" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white">
+                ${['Motor Trifásico', 'Variador de Frecuencia (VFD)', 'Arrancador Suave', 'Iluminación', 'Tomas / Servicios', 'Comando / PLC', 'Resistencia / Calefacción', 'Otro'].map(t =>
+                  `<option value="${t}" ${(existing && existing.type === t) ? 'selected' : ''}>${t}</option>`
+                ).join('')}
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Potencia / Consumo</label>
+              <input type="text" name="power" placeholder="Ej: 15 HP / 11 kW" value="${escapeHtml(existing ? existing.power : '')}"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Protección / Guardamotor</label>
+              <input type="text" name="protection" placeholder="Ej: GM 20-25A" value="${escapeHtml(existing ? existing.protection : '')}"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Sección Cable</label>
+              <input type="text" name="cable" placeholder="Ej: 4x6 mm²" value="${escapeHtml(existing ? existing.cable : '')}"
+                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Estado</label>
+              <select name="status" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white">
+                ${['Operativo', 'Reserva', 'En Mantenimiento', 'Fuera de Servicio'].map(s =>
+                  `<option value="${s}" ${(existing && existing.status === s) ? 'selected' : ''}>${s}</option>`
+                ).join('')}
+              </select>
+            </div>
+          </div>
+
+          <div class="flex justify-end gap-2 pt-2 border-t border-slate-100">
+            <button type="button" data-action="close-modal" class="px-4 py-2 rounded-xl bg-slate-100 text-xs font-bold">Cancelar</button>
+            <button type="submit" class="px-5 py-2 rounded-xl bg-amber-400 text-slate-950 text-xs font-extrabold">Guardar Carga</button>
+          </div>
+        </form>
+      `);
+
+      document.getElementById('loadForm').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const loadPayload = {
+          code: String(fd.get('code') || '').trim().toUpperCase(),
+          name: String(fd.get('name') || '').trim(),
+          type: String(fd.get('type') || 'Motor Trifásico'),
+          power: String(fd.get('power') || '').trim(),
+          protection: String(fd.get('protection') || '').trim(),
+          cable: String(fd.get('cable') || '').trim(),
+          status: String(fd.get('status') || 'Operativo')
+        };
+        if (existing) {
+          Object.assign(existing, loadPayload);
+          showToast('Carga actualizada.');
+        } else {
+          board.loads.push({ id: 'L-' + Date.now(), ...loadPayload });
+          showToast('Carga agregada al tablero.');
+        }
+        board.updatedAt = todayISO();
+        saveData();
+        closeModal();
+        renderApp();
+      });
+    }
+
+    function deleteLoad(boardId, loadId) {
+      if (!isSupervisor()) {
+        showToast('Solo el Supervisor puede eliminar cargas.');
+        return;
+      }
+      const board = appData.boards.find(b => b.id === boardId);
+      if (!board) return;
+      board.loads = board.loads.filter(l => l.id !== loadId);
+      saveData();
+      renderApp();
+      showToast('Carga eliminada.');
+    }
+
+    function openTerminalModal(boardId) {
+      const board = appData.boards.find(b => b.id === boardId);
+      if (!board) return;
+      openModal(`Agregar Bornera / Conector · ${board.id}`, `
+        <form id="terminalForm" class="space-y-3">
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Regleta / Bornera *</label>
+              <input type="text" name="strip" required placeholder="Ej: X1 / Bornera Comando" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-mono-tech" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">N° Borne / Pin *</label>
+              <input type="text" name="pin" required placeholder="Ej: 1 - 2 / A1" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-mono-tech" />
+            </div>
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">Señal / Destino en Campo *</label>
+            <input type="text" name="signal" required placeholder="Ej: Sensor Nivel Tolva 3 (24VCC)" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm" />
+          </div>
+          <div class="flex justify-end gap-2 pt-2">
+            <button type="button" data-action="close-modal" class="px-4 py-2 rounded-xl bg-slate-100 text-xs font-bold">Cancelar</button>
+            <button type="submit" class="px-5 py-2 rounded-xl bg-amber-400 text-slate-950 text-xs font-extrabold">Guardar Borne</button>
+          </div>
+        </form>
+      `);
+      document.getElementById('terminalForm').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        if (!Array.isArray(board.terminals)) board.terminals = [];
+        board.terminals.push({
+          id: 'T-' + Date.now(),
+          strip: String(fd.get('strip') || '').trim(),
+          pin: String(fd.get('pin') || '').trim(),
+          signal: String(fd.get('signal') || '').trim()
+        });
+        saveData();
+        closeModal();
+        renderApp();
+        showToast('Borne agregado.');
+      });
+    }
+
+    function openMeasurementModal(boardId) {
+      const board = appData.boards.find(b => b.id === boardId);
+      if (!board) return;
+      openModal(`Registrar Medición · ${board.id}`, `
+        <form id="measurementForm" class="space-y-3">
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Fecha *</label>
+              <input type="date" name="date" required value="${todayISO()}" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Técnico / Legajo</label>
+              <input type="text" name="tech" value="${escapeHtml(currentUserSession ? `${currentUserSession.nombre} (${currentUserSession.legajo})` : '')}" placeholder="Ej: Mantenimiento CASS" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm" />
+            </div>
+          </div>
+          <div class="grid grid-cols-3 gap-2">
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Corriente L1 (A)</label>
+              <input type="text" name="i1" placeholder="Ej: 42.5" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-mono-tech" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Corriente L2 (A)</label>
+              <input type="text" name="i2" placeholder="Ej: 41.8" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-mono-tech" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Corriente L3 (A)</label>
+              <input type="text" name="i3" placeholder="Ej: 43.0" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-mono-tech" />
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Tensión (V)</label>
+              <input type="text" name="voltage" placeholder="Ej: 382V" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-mono-tech" />
+            </div>
+            <div>
+              <label class="block text-xs font-bold text-slate-700 mb-1">Temp. Máx (°C)</label>
+              <input type="text" name="temp" placeholder="Ej: 38°C" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-mono-tech" />
+            </div>
+          </div>
+          <div>
+            <label class="block text-xs font-bold text-slate-700 mb-1">Notas / Termografía</label>
+            <input type="text" name="notes" placeholder="Sin puntos calientes, bornes ajustados" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm" />
+          </div>
+          <div class="flex justify-end gap-2 pt-2">
+            <button type="button" data-action="close-modal" class="px-4 py-2 rounded-xl bg-slate-100 text-xs font-bold">Cancelar</button>
+            <button type="submit" class="px-5 py-2 rounded-xl bg-amber-400 text-slate-950 text-xs font-extrabold">Guardar Medición</button>
+          </div>
+        </form>
+      `);
+      document.getElementById('measurementForm').addEventListener('submit', (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        if (!Array.isArray(board.measurements)) board.measurements = [];
+        board.measurements.unshift({
+          id: 'M-' + Date.now(),
+          date: String(fd.get('date') || todayISO()),
+          tech: String(fd.get('tech') || '').trim(),
+          i1: String(fd.get('i1') || '').trim(),
+          i2: String(fd.get('i2') || '').trim(),
+          i3: String(fd.get('i3') || '').trim(),
+          voltage: String(fd.get('voltage') || '').trim(),
+          temp: String(fd.get('temp') || '').trim(),
+          notes: String(fd.get('notes') || '').trim()
+        });
+        saveData();
+        closeModal();
+        renderApp();
+        showToast('Medición registrada.');
+      });
+    }
+
+    // =========================================================================
+    // ACCESO CON LEGAJO + DNI INICIAL + CAMBIO OBLIGATORIO DE CONTRASEÑA
+    // =========================================================================
+    function openUsersManagerModal() {
+      if (!isSupervisor()) {
+        showToast('Solo el Supervisor puede gestionar usuarios.');
+        return;
+      }
+      openModal('Usuarios Registrados · CASS', `
+        <div class="space-y-4 text-xs">
+          <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 text-slate-600">
+            Los técnicos de mantenimiento pueden crear su propio usuario y contraseña desde la pantalla de inicio (con permisos únicamente de carga y visualización).
+          </div>
+
+          <div class="space-y-2">
+            <p class="font-bold text-slate-700">Cuentas activas (${authorizedUsers.length}):</p>
+            <div class="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+              ${authorizedUsers.map(u => `
+                <div class="p-3 bg-white flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div class="flex items-center gap-2">
+                      <span class="px-2 py-0.5 rounded bg-slate-900 text-amber-300 font-mono-tech font-bold">${escapeHtml(u.legajo)}</span>
+                      <span class="font-bold text-slate-900">${escapeHtml(u.nombre)}</span>
+                      ${u.role === 'admin'
+                        ? '<span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-extrabold">SUPERVISOR (ACCESO TOTAL)</span>'
+                        : '<span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700 text-[10px] font-bold">MANTENIMIENTO (CARGA / VISTA)</span>'}
+                    </div>
+                    <p class="text-[11px] text-slate-500 mt-0.5">
+                      ${u.role === 'admin'
+                        ? (u.mustChangePassword ? 'Pendiente primer ingreso con DNI' : 'Contraseña personal activa')
+                        : 'Usuario creado por mantenimiento · Solo carga y visualización'}
+                    </p>
+                  </div>
+                  <div class="flex items-center gap-1.5">
+                    ${u.role === 'admin'
+                      ? `<button type="button" data-reset-user-pass="${escapeHtml(u.legajo)}" class="px-2.5 py-1.5 rounded-lg bg-amber-100 text-amber-900 font-bold">Blanquear a DNI</button>`
+                      : `<button type="button" data-delete-user="${escapeHtml(u.legajo)}" class="px-2.5 py-1.5 rounded-lg bg-red-50 text-red-600 font-bold">Eliminar</button>`}
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+        </div>
+      `);
+    }
+
+    function renderAuthScreen() {
+      const pendingChangeUser = currentUserSession && currentUserSession.mustChangePassword
+        ? authorizedUsers.find(u => u.legajo === currentUserSession.legajo)
+        : null;
+
+      if (pendingChangeUser) {
+        return `
+          <div class="min-h-screen flex items-center justify-center bg-slate-950 px-4 py-8">
+            <div class="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-slate-200 p-6 sm:p-8 space-y-5">
+              <div class="text-center space-y-2">
+                <div class="flex justify-center">${renderBrandLogo('md')}</div>
+                <span class="inline-block px-3 py-1 rounded-full bg-amber-100 text-amber-900 text-xs font-extrabold">Primer Ingreso Supervisión · Cambio Obligatorio</span>
+                <h1 class="text-xl font-extrabold text-slate-900">Creá tu Contraseña Personal</h1>
+                <p class="text-xs text-slate-600">
+                  Hola <strong>${escapeHtml(pendingChangeUser.nombre)}</strong> (Legajo <span class="font-mono-tech font-bold">${escapeHtml(pendingChangeUser.legajo)}</span>). Por seguridad, reemplazá tu DNI por una clave personal para continuar.
+                </p>
+              </div>
+
+              <form id="forceChangePassForm" class="space-y-3.5">
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">Nueva Contraseña (mínimo 4 caracteres) *</label>
+                  <input type="password" name="newPass" required minlength="4" placeholder="Ingresá tu nueva clave"
+                    class="w-full px-4 py-3 rounded-xl border border-slate-300 text-sm focus:ring-2 focus:ring-amber-400 outline-none" />
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">Confirmar Nueva Contraseña *</label>
+                  <input type="password" name="confirmPass" required minlength="4" placeholder="Repetí tu nueva clave"
+                    class="w-full px-4 py-3 rounded-xl border border-slate-300 text-sm focus:ring-2 focus:ring-amber-400 outline-none" />
+                </div>
+                <button type="submit" class="w-full py-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-extrabold text-sm shadow-md">
+                  Guardar Contraseña e Ingresar →
+                </button>
+              </form>
+
+              <div class="text-center pt-1">
+                <button type="button" data-action="logout" class="text-xs font-bold text-slate-500 hover:text-slate-800">← Volver al inicio de sesión</button>
+              </div>
+            </div>
+          </div>
+        `;
+      }
+
+      const isSupTab = uiState.authTab === 'supervisor';
+      const isRegister = uiState.techAuthSubTab === 'register';
+
+      return `
+        <div class="min-h-screen flex items-center justify-center bg-slate-950 px-4 py-8">
+          <div class="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-slate-200 p-6 sm:p-8 space-y-5">
+            <div class="text-center space-y-2">
+              <div class="flex justify-center">${renderBrandLogo('md')}</div>
+              <h1 class="text-lg sm:text-xl font-extrabold text-slate-900">Mapeo Eléctrico QR · CASS</h1>
+              <p class="text-xs text-slate-500">Seleccioná tu perfil de acceso</p>
+            </div>
+
+            <!-- Selector de Perfil: Mantenimiento vs Supervisión -->
+            <div class="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-slate-100 border border-slate-200 text-xs font-extrabold">
+              <button type="button" data-auth-tab="tech" class="py-2.5 rounded-xl transition ${!isSupTab ? 'bg-slate-900 text-amber-300 shadow-xs' : 'text-slate-600 hover:text-slate-900'}">
+                🔧 Mantenimiento
+              </button>
+              <button type="button" data-auth-tab="supervisor" class="py-2.5 rounded-xl transition ${isSupTab ? 'bg-slate-900 text-amber-300 shadow-xs' : 'text-slate-600 hover:text-slate-900'}">
+                👔 Supervisión
+              </button>
+            </div>
+
+            ${isSupTab ? `
+              <form id="supervisorLoginForm" class="space-y-3.5">
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">Legajo de Supervisión *</label>
+                  <input type="text" name="legajo" required placeholder="Ej: 755" autocomplete="username"
+                    class="w-full px-4 py-3 rounded-xl border border-slate-300 text-sm font-mono-tech uppercase focus:ring-2 focus:ring-amber-400 outline-none" />
+                </div>
+
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">Contraseña *</label>
+                  <input type="password" name="password" required placeholder="Primer ingreso: N° de DNI" autocomplete="current-password"
+                    class="w-full px-4 py-3 rounded-xl border border-slate-300 text-sm focus:ring-2 focus:ring-amber-400 outline-none" />
+                </div>
+
+                <button type="submit" class="w-full py-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 active:scale-[0.99] text-slate-950 font-extrabold text-sm shadow-md transition">
+                  Ingresar como Supervisor →
+                </button>
+              </form>
+
+              <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-950 space-y-1">
+                <p class="font-bold">Acceso Total (Supervisión):</p>
+                <p>Permite visualizar, editar o eliminar tableros, gestionar usuarios, exportar bases de datos y emitir <strong>Reportes Oficiales en PDF</strong>.</p>
+              </div>
+            ` : `
+              <div class="flex justify-center gap-4 border-b border-slate-200 pb-2 text-xs font-bold">
+                <button type="button" data-tech-subtab="login" class="${!isRegister ? 'text-slate-900 underline decoration-amber-400 decoration-2 underline-offset-4' : 'text-slate-400 hover:text-slate-700'}">
+                  Ya tengo usuario
+                </button>
+                <button type="button" data-tech-subtab="register" class="${isRegister ? 'text-slate-900 underline decoration-amber-400 decoration-2 underline-offset-4' : 'text-slate-400 hover:text-slate-700'}">
+                  Crear mi usuario y clave
+                </button>
+              </div>
+
+              ${!isRegister ? `
+                <form id="techLoginForm" class="space-y-3.5">
+                  <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Usuario o N° de Legajo *</label>
+                    <input type="text" name="username" required placeholder="Ingresá el usuario que creaste" autocomplete="username"
+                      class="w-full px-4 py-3 rounded-xl border border-slate-300 text-sm font-mono-tech uppercase focus:ring-2 focus:ring-amber-400 outline-none" />
+                  </div>
+
+                  <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Contraseña *</label>
+                    <input type="password" name="password" required placeholder="Tu contraseña personal" autocomplete="current-password"
+                      class="w-full px-4 py-3 rounded-xl border border-slate-300 text-sm focus:ring-2 focus:ring-amber-400 outline-none" />
+                  </div>
+
+                  <button type="submit" class="w-full py-3.5 rounded-xl bg-amber-400 hover:bg-amber-300 active:scale-[0.99] text-slate-950 font-extrabold text-sm shadow-md transition">
+                    Ingresar a Mantenimiento
+                  </button>
+                </form>
+              ` : `
+                <form id="techRegisterForm" class="space-y-3">
+                  <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Nombre y Apellido *</label>
+                    <input type="text" name="nombre" required placeholder="Ej: Juan Pérez"
+                      class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:ring-2 focus:ring-amber-400 outline-none" />
+                  </div>
+                  <div>
+                    <label class="block text-xs font-bold text-slate-700 mb-1">Usuario o N° de Legajo *</label>
+                    <input type="text" name="username" required placeholder="Ej: JPEREZ o 1045"
+                      class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-mono-tech uppercase focus:ring-2 focus:ring-amber-400 outline-none" />
+                  </div>
+                  <div class="grid grid-cols-2 gap-2">
+                    <div>
+                      <label class="block text-xs font-bold text-slate-700 mb-1">Contraseña *</label>
+                      <input type="password" name="password" required minlength="4" placeholder="Mín. 4 caract."
+                        class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:ring-2 focus:ring-amber-400 outline-none" />
+                    </div>
+                    <div>
+                      <label class="block text-xs font-bold text-slate-700 mb-1">Confirmar *</label>
+                      <input type="password" name="confirmPassword" required minlength="4" placeholder="Repetí clave"
+                        class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:ring-2 focus:ring-amber-400 outline-none" />
+                    </div>
+                  </div>
+                  <button type="submit" class="w-full py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-amber-300 font-extrabold text-sm shadow-md transition">
+                    Crear Usuario e Ingresar
+                  </button>
+                </form>
+              `}
+
+              <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600 space-y-1">
+                <p class="font-bold text-slate-800">🔧 Permisos de Mantenimiento:</p>
+                <p>Podés crear tu propio usuario y contraseña para <strong>visualizar tableros</strong>, escanear QR, ver el mapa y <strong>cargar nuevos datos/mediciones</strong>. La edición avanzada, respaldos y reportes PDF son exclusivos de Supervisión.</p>
+              </div>
+            `}
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // VISTAS PRINCIPALES (INICIO EN CERO, LISTADO, FICHA, MAPA, GUÍA)
+    // =========================================================================
+    function renderHomeView() {
+      if (appData.boards.length === 0) {
+        return `
+          <div class="max-w-xl mx-auto px-4 py-8 sm:py-12 flex flex-col items-center text-center space-y-6">
+            <div class="space-y-3 flex flex-col items-center">
+              ${renderBrandLogo('lg')}
+              ${isSupervisor() ? `
+                <label class="cursor-pointer text-[11px] font-semibold text-slate-500 hover:text-slate-800 underline">
+                  🖼️ Cargar logo PNG oficial
+                  <input type="file" id="inputHeroLogo" accept="image/*" class="hidden" />
+                </label>
+              ` : ''}
+            </div>
+
+            <div class="space-y-2">
+              <h1 class="text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900">
+                SISTEMA DE MAPEO ELÉCTRICO (QR)
+              </h1>
+              <p class="text-sm text-slate-600 max-w-md mx-auto">
+                Control de tableros, cargas, mediciones y escaneo QR en planta para <strong>CASS</strong>.
+              </p>
+            </div>
+
+            <div class="w-full grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <button type="button" data-action="new-board"
+                class="w-full py-4 px-5 rounded-2xl bg-amber-400 hover:bg-amber-300 active:scale-[0.99] text-slate-950 font-extrabold text-sm shadow-lg shadow-amber-400/20 flex items-center justify-center gap-2 transition">
+                <span class="text-lg">⚡</span> Cargar Primer Tablero
+              </button>
+              <button type="button" data-action="scan-qr"
+                class="w-full py-4 px-5 rounded-2xl bg-slate-900 hover:bg-slate-800 active:scale-[0.99] text-white font-extrabold text-sm shadow-lg flex items-center justify-center gap-2 transition">
+                <span class="text-lg">📷</span> Escanear QR
+              </button>
+            </div>
+
+            <div class="flex flex-wrap items-center justify-center gap-2 pt-2">
+              <button type="button" data-nav="map" class="px-4 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-700 shadow-2xs">
+                🗺️ Mapa de Planta
+              </button>
+              ${isSupervisor() ? `
+                <button type="button" data-action="supervisor-report" class="px-4 py-2 rounded-xl bg-slate-900 text-amber-300 text-xs font-extrabold shadow-2xs">
+                  📄 Reporte PDF (Supervisión)
+                </button>
+                <button type="button" data-action="open-backup" class="px-4 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-700 shadow-2xs">
+                  📊 Importar Excel / Respaldo
+                </button>
+              ` : ''}
+              <button type="button" data-nav="guide" class="px-4 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-700 shadow-2xs">
+                📖 Guía y Tutorial
+              </button>
+              <button type="button" data-action="install-app" class="px-4 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-xs font-bold text-slate-700 shadow-2xs">
+                📲 Instalar App
+              </button>
+            </div>
+
+            <footer class="text-xs font-semibold text-slate-500 pt-4 space-y-1">
+              <p>Desarrollado para el área de mantenimiento · CASS</p>
+              ${currentUserSession ? `<p class="text-[11px] text-slate-400">Sesión activa: <strong>${escapeHtml(currentUserSession.nombre)}</strong> (${escapeHtml(currentUserSession.legajo)}) · ${isSupervisor() ? '<span class="text-amber-700 font-extrabold">SUPERVISIÓN</span>' : '<span class="text-slate-600 font-bold">MANTENIMIENTO (Carga/Vista)</span>'} · <button type="button" data-action="logout" class="text-red-600 font-bold hover:underline">Cerrar sesión</button></p>` : ''}
+            </footer>
+          </div>
+        `;
+      }
+
+      const filteredBoards = appData.boards.filter(b => {
+        const q = uiState.searchQuery.toLowerCase();
+        const matchQ = !q || b.id.toLowerCase().includes(q) || b.name.toLowerCase().includes(q) || b.sector.toLowerCase().includes(q) ||
+          b.loads.some(l => l.name.toLowerCase().includes(q) || l.code.toLowerCase().includes(q));
+        const matchSec = uiState.sectorFilter === 'TODOS' || b.sector === uiState.sectorFilter;
+        return matchQ && matchSec;
+      });
+
+      return `
+        <div class="max-w-5xl mx-auto px-4 py-5 space-y-4">
+          <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h1 class="text-xl sm:text-2xl font-extrabold text-slate-900">Tableros Eléctricos · CASS</h1>
+              <p class="text-xs text-slate-500">${appData.boards.length} tablero(s) registrado(s) en planta</p>
+            </div>
+            <div class="flex flex-wrap gap-2">
+              ${isSupervisor() ? `
+                <button type="button" data-action="supervisor-report" class="px-4 py-2.5 rounded-xl bg-slate-900 text-amber-300 text-xs font-extrabold shadow-xs">📄 Reporte PDF</button>
+              ` : ''}
+              <button type="button" data-action="scan-qr" class="px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold shadow-xs">📷 Escanear QR</button>
+              <button type="button" data-nav="map" class="px-4 py-2.5 rounded-xl bg-white border border-slate-300 text-slate-800 text-xs font-bold">🗺️ Ver Mapa</button>
+              <button type="button" data-action="new-board" class="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold shadow-xs">+ Nuevo Tablero</button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <input type="search" id="searchBoardsInput" placeholder="Buscar tablero, sector, motor o circuito..." value="${escapeHtml(uiState.searchQuery)}"
+              class="sm:col-span-2 px-4 py-2.5 rounded-xl bg-white border border-slate-300 text-sm focus:ring-2 focus:ring-amber-400 outline-none" />
+            <select id="filterSectorSelect" class="px-3.5 py-2.5 rounded-xl bg-white border border-slate-300 text-sm font-medium">
+              <option value="TODOS">Todos los sectores (${CASS_SECTORS.length})</option>
+              ${CASS_SECTORS.map(sec => `<option value="${escapeHtml(sec)}" ${uiState.sectorFilter === sec ? 'selected' : ''}>${escapeHtml(sec)}</option>`).join('')}
+            </select>
+          </div>
+
+          ${filteredBoards.length === 0 ? `
+            <div class="bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-2">
+              <p class="text-sm font-bold text-slate-700">No se encontraron tableros con ese filtro.</p>
+              <button type="button" id="btnClearFilters" class="text-xs font-bold text-amber-700 underline">Limpiar filtros</button>
+            </div>
+          ` : `
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              ${filteredBoards.map(b => `
+                <div class="bg-white rounded-2xl border border-slate-200 shadow-xs hover:border-amber-400 transition overflow-hidden flex flex-col">
+                  <div data-open-board="${escapeHtml(b.id)}" class="p-4 flex gap-3.5 cursor-pointer flex-1">
+                    ${b.photo ? `
+                      <img src="${b.photo}" alt="${escapeHtml(b.id)}" class="w-20 h-20 rounded-xl object-cover border border-slate-200 shrink-0 bg-slate-100" />
+                    ` : `
+                      <div class="w-20 h-20 rounded-xl bg-slate-900 text-amber-400 flex flex-col items-center justify-center shrink-0 font-mono-tech">
+                        <span class="text-xs font-extrabold">${escapeHtml(b.id)}</span>
+                        <span class="text-[10px] text-slate-400 mt-0.5">⚡ Tablero</span>
+                      </div>
+                    `}
+                    <div class="min-w-0 flex-1 space-y-1">
+                      <div class="flex items-center gap-2">
+                        <span class="px-2 py-0.5 rounded-md bg-slate-900 text-amber-300 font-mono-tech text-xs font-bold">${escapeHtml(b.id)}</span>
+                        <span class="text-[11px] font-bold text-slate-500 truncate">${escapeHtml(b.sector)}</span>
+                      </div>
+                      <h3 class="text-sm font-extrabold text-slate-900 truncate">${escapeHtml(b.name)}</h3>
+                      <p class="text-xs text-slate-500 truncate">${b.fedFrom ? `Desde: ${escapeHtml(b.fedFrom)} · ` : ''}${escapeHtml(b.voltage)}</p>
+                      <div class="flex items-center gap-2 pt-1 text-[11px] font-semibold text-slate-600">
+                        <span class="px-2 py-0.5 rounded-full bg-slate-100">⚡ ${b.loads.length} carga(s)</span>
+                        ${b.mapPos ? `<span class="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700">📍 En mapa</span>` : ''}
+                      </div>
+                    </div>
+                  </div>
+                  <div class="px-4 py-2 bg-slate-50 border-t border-slate-100 flex items-center justify-between text-xs">
+                    <button type="button" data-open-board="${escapeHtml(b.id)}" class="font-bold text-slate-800 hover:text-amber-700">Ver Tablero →</button>
+                    <div class="flex items-center gap-2">
+                      ${isSupervisor() ? `
+                        <button type="button" data-map-board="${escapeHtml(b.id)}" class="text-slate-600 hover:text-slate-900 font-semibold">🗺️ Ubicar</button>
+                        <button type="button" data-edit-board="${escapeHtml(b.id)}" class="text-slate-600 hover:text-slate-900 font-semibold">✏️ Modificar</button>
+                      ` : `
+                        <span class="text-[11px] text-slate-400 font-semibold">Solo lectura / carga</span>
+                      `}
+                    </div>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          `}
+        </div>
+      `;
+    }
+
+    function renderBoardDetailView() {
+      const board = appData.boards.find(b => b.id === uiState.selectedBoardId);
+      if (!board) {
+        return `
+          <div class="max-w-xl mx-auto px-4 py-12 text-center space-y-3">
+            <p class="font-bold text-slate-700">Tablero no encontrado.</p>
+            <button type="button" data-nav="home" class="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">← Volver al Menú</button>
+          </div>
+        `;
+      }
+
+      const tabs = [
+        { id: 'esquema', label: 'Esquema' },
+        { id: 'cargas', label: `Cargas (${board.loads.length})` },
+        ...(board.hasTerminals ? [{ id: 'borneras', label: `Borneras (${(board.terminals || []).length})` }] : []),
+        { id: 'mediciones', label: `Mediciones (${(board.measurements || []).length})` },
+        { id: 'qr', label: 'Etiqueta QR' }
+      ];
+
+      let tabBody = '';
+      if (uiState.boardTab === 'esquema') {
+        tabBody = `
+          <div class="space-y-4">
+            <div class="bg-slate-900 text-white rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <p class="text-[11px] uppercase tracking-wider text-amber-300 font-bold">Acometida / Alimentación General</p>
+                <p class="text-sm font-extrabold mt-0.5">${escapeHtml(board.fedFrom || 'Acometida Principal')} → ${escapeHtml(board.id)}</p>
+                <p class="text-xs text-slate-300">Tensión: ${escapeHtml(board.voltage)} · Interruptor: ${escapeHtml(board.mainBreaker || 'No especificado')}</p>
+              </div>
+              <button type="button" data-add-load="${escapeHtml(board.id)}" class="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold shrink-0">
+                + Agregar Carga
+              </button>
+            </div>
+
+            ${board.loads.length === 0 ? `
+              <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-8 text-center space-y-2">
+                <p class="text-sm font-bold text-slate-700">Este tablero todavía no tiene circuitos o motores cargados.</p>
+                <button type="button" data-add-load="${escapeHtml(board.id)}" class="px-4 py-2 rounded-xl bg-amber-400 text-slate-950 text-xs font-extrabold">+ Cargar Primer Circuito</button>
+              </div>
+            ` : `
+              <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                ${board.loads.map(l => `
+                  <div class="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-2xs space-y-2">
+                    <div class="flex items-center justify-between">
+                      <span class="px-2 py-0.5 rounded bg-slate-900 text-amber-300 font-mono-tech text-xs font-bold">${escapeHtml(l.code)}</span>
+                      <span class="text-[11px] font-bold px-2 py-0.5 rounded-full ${l.status === 'Operativo' ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-700'}">${escapeHtml(l.status)}</span>
+                    </div>
+                    <div>
+                      <p class="text-sm font-extrabold text-slate-900">${escapeHtml(l.name)}</p>
+                      <p class="text-xs text-slate-500">${escapeHtml(l.type)} ${l.power ? `· ${escapeHtml(l.power)}` : ''}</p>
+                    </div>
+                    <div class="text-[11px] text-slate-600 pt-1 border-t border-slate-100 flex justify-between">
+                      <span>Prot: <strong>${escapeHtml(l.protection || '-')}</strong></span>
+                      <span>Cable: <strong>${escapeHtml(l.cable || '-')}</strong></span>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            `}
+          </div>
+        `;
+      } else if (uiState.boardTab === 'cargas') {
+        tabBody = `
+          <div class="space-y-3">
+            <div class="flex justify-between items-center">
+              <h3 class="text-sm font-extrabold text-slate-800">Listado Completo de Cargas</h3>
+              <button type="button" data-add-load="${escapeHtml(board.id)}" class="px-3.5 py-2 rounded-xl bg-amber-400 text-slate-950 text-xs font-extrabold">+ Agregar Carga</button>
+            </div>
+            ${board.loads.length === 0 ? `<p class="text-xs text-slate-500 bg-white p-6 rounded-2xl border border-slate-200 text-center">Sin cargas registradas.</p>` : `
+              <div class="space-y-2">
+                ${board.loads.map(l => `
+                  <div class="bg-white rounded-xl border border-slate-200 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div class="space-y-0.5">
+                      <div class="flex items-center gap-2">
+                        <span class="font-mono-tech text-xs font-bold px-2 py-0.5 rounded bg-slate-900 text-white">${escapeHtml(l.code)}</span>
+                        <span class="text-sm font-bold text-slate-900">${escapeHtml(l.name)}</span>
+                      </div>
+                      <p class="text-xs text-slate-500">${escapeHtml(l.type)} · Potencia: ${escapeHtml(l.power || '-')} · Prot: ${escapeHtml(l.protection || '-')} · Cable: ${escapeHtml(l.cable || '-')}</p>
+                    </div>
+                    <div class="flex items-center gap-2 self-end sm:self-center">
+                      ${isSupervisor() ? `
+                        <button type="button" data-edit-load="${escapeHtml(l.id)}" class="px-3 py-1.5 rounded-lg bg-slate-100 text-slate-800 text-xs font-bold">Editar</button>
+                        <button type="button" data-delete-load="${escapeHtml(l.id)}" class="px-2.5 py-1.5 rounded-lg bg-red-50 text-red-600 text-xs font-bold">✕</button>
+                      ` : ''}
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            `}
+          </div>
+        `;
+      } else if (uiState.boardTab === 'borneras') {
+        const terms = board.terminals || [];
+        tabBody = `
+          <div class="space-y-3">
+            <div class="flex justify-between items-center">
+              <h3 class="text-sm font-extrabold text-slate-800">Borneras y Conectores</h3>
+              <button type="button" data-add-terminal="${escapeHtml(board.id)}" class="px-3.5 py-2 rounded-xl bg-amber-400 text-slate-950 text-xs font-extrabold">+ Agregar Borne</button>
+            </div>
+            ${terms.length === 0 ? `<p class="text-xs text-slate-500 bg-white p-6 rounded-2xl border border-slate-200 text-center">Sin borneras cargadas.</p>` : `
+              <div class="bg-white rounded-2xl border border-slate-200 divide-y divide-slate-100">
+                ${terms.map(t => `
+                  <div class="p-3 flex items-center justify-between text-xs">
+                    <div>
+                      <span class="font-mono-tech font-bold text-slate-900">${escapeHtml(t.strip)} [${escapeHtml(t.pin)}]</span>
+                      <span class="text-slate-600 ml-2">→ ${escapeHtml(t.signal)}</span>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            `}
+          </div>
+        `;
+      } else if (uiState.boardTab === 'mediciones') {
+        const meas = board.measurements || [];
+        tabBody = `
+          <div class="space-y-3">
+            <div class="flex justify-between items-center">
+              <h3 class="text-sm font-extrabold text-slate-800">Historial de Mediciones Eléctricas</h3>
+              <button type="button" data-add-measurement="${escapeHtml(board.id)}" class="px-3.5 py-2 rounded-xl bg-amber-400 text-slate-950 text-xs font-extrabold">+ Nueva Medición</button>
+            </div>
+            ${meas.length === 0 ? `<p class="text-xs text-slate-500 bg-white p-6 rounded-2xl border border-slate-200 text-center">Sin mediciones registradas.</p>` : `
+              <div class="space-y-2">
+                ${meas.map(m => `
+                  <div class="bg-white rounded-xl border border-slate-200 p-3.5 text-xs space-y-1">
+                    <div class="flex justify-between font-bold text-slate-900">
+                      <span>📅 ${escapeHtml(m.date)} · ${escapeHtml(m.tech || 'Técnico CASS')}</span>
+                      <span class="font-mono-tech text-amber-700">${escapeHtml(m.voltage || '')} ${m.temp ? `· ${escapeHtml(m.temp)}` : ''}</span>
+                    </div>
+                    <p class="font-mono-tech text-slate-700">L1: ${escapeHtml(m.i1 || '-')} A · L2: ${escapeHtml(m.i2 || '-')} A · L3: ${escapeHtml(m.i3 || '-')} A</p>
+                    ${m.notes ? `<p class="text-slate-500">${escapeHtml(m.notes)}</p>` : ''}
+                  </div>
+                `).join('')}
+              </div>
+            `}
+          </div>
+        `;
+      } else if (uiState.boardTab === 'qr') {
+        const shareUrl = `${window.location.origin}${window.location.pathname}#tablero/${encodeURIComponent(board.id)}`;
+        tabBody = `
+          <div class="bg-white rounded-2xl border border-slate-200 p-6 max-w-md mx-auto text-center space-y-4">
+            <div class="flex justify-center">${renderBrandLogo('sm')}</div>
+            <div>
+              <p class="font-mono-tech text-xl font-extrabold text-slate-900">${escapeHtml(board.id)}</p>
+              <p class="text-xs font-bold text-slate-600">${escapeHtml(board.name)}</p>
+              <p class="text-[11px] text-slate-500">Sector: ${escapeHtml(board.sector)}</p>
+            </div>
+            <div id="boardQrCanvas" class="flex justify-center p-3 bg-white rounded-xl border border-slate-200"></div>
+            <div class="flex flex-wrap justify-center gap-2">
+              <button type="button" id="btnPrintBoardQr" class="px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold">🖨️ Imprimir Etiqueta</button>
+              <button type="button" data-copy-text="${escapeHtml(shareUrl)}" class="px-4 py-2.5 rounded-xl bg-slate-100 text-slate-800 text-xs font-bold">🔗 Copiar Enlace QR</button>
+            </div>
+          </div>
+        `;
+      }
+
+      return `
+        <div class="max-w-5xl mx-auto px-4 py-5 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <button type="button" data-nav="home" class="px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-slate-800 text-xs font-bold shadow-2xs">
+              ← Volver al Menú
+            </button>
+            <div class="flex flex-wrap gap-2">
+              <button type="button" data-map-board="${escapeHtml(board.id)}" class="px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-slate-800 text-xs font-bold">
+                🗺️ ${board.mapPos ? 'Ver en Mapa' : (isSupervisor() ? 'Ubicar en Mapa' : 'Mapa Planta')}
+              </button>
+              ${isSupervisor() ? `
+                <button type="button" data-edit-board="${escapeHtml(board.id)}" class="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold">
+                  ✏️ Modificar Tablero / Foto
+                </button>
+                <button type="button" data-delete-board="${escapeHtml(board.id)}" class="px-3 py-2 rounded-xl bg-red-50 text-red-600 text-xs font-bold">
+                  Eliminar
+                </button>
+              ` : ''}
+            </div>
+          </div>
+
+          <!-- Cabecera con foto del tablero -->
+          <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 shadow-xs flex flex-col sm:flex-row gap-4 items-start">
+            ${board.photo ? `
+              <button type="button" id="btnViewFullPhoto" class="group relative rounded-2xl overflow-hidden border border-slate-300 w-full sm:w-44 h-36 shrink-0 bg-slate-900">
+                <img src="${board.photo}" alt="Foto ${escapeHtml(board.id)}" class="w-full h-full object-cover" />
+                <span class="absolute bottom-1.5 right-1.5 px-2 py-0.5 rounded bg-slate-900/80 text-white text-[10px] font-bold">🔍 Ampliar</span>
+              </button>
+            ` : (isSupervisor() ? `
+              <button type="button" data-edit-board="${escapeHtml(board.id)}" class="w-full sm:w-44 h-32 rounded-2xl border-2 border-dashed border-slate-300 hover:border-amber-400 bg-slate-50 flex flex-col items-center justify-center text-slate-500 text-xs font-bold gap-1 shrink-0">
+                <span class="text-xl">📸</span>
+                <span>Agregar foto real</span>
+              </button>
+            ` : `
+              <div class="w-full sm:w-44 h-32 rounded-2xl border border-slate-200 bg-slate-100 flex flex-col items-center justify-center text-slate-400 text-xs font-bold gap-1 shrink-0">
+                <span class="text-xl">⚡</span>
+                <span>Sin foto adjunta</span>
+              </div>
+            `)}
+            <div class="space-y-1.5 flex-1 min-w-0">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="px-2.5 py-1 rounded-lg bg-slate-900 text-amber-300 font-mono-tech text-sm font-extrabold">${escapeHtml(board.id)}</span>
+                <span class="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 text-xs font-bold">📍 ${escapeHtml(board.sector)}</span>
+              </div>
+              <h1 class="text-lg sm:text-2xl font-extrabold text-slate-900">${escapeHtml(board.name)}</h1>
+              <p class="text-xs text-slate-600">
+                Tensión: <strong>${escapeHtml(board.voltage)}</strong> · Interruptor Gral: <strong>${escapeHtml(board.mainBreaker || '-')}</strong>
+                ${board.fedFrom ? ` · Alimentado desde: <strong>${escapeHtml(board.fedFrom)}</strong>` : ''}
+              </p>
+              ${board.notes ? `<p class="text-xs text-slate-500 bg-slate-50 p-2.5 rounded-xl border border-slate-100">${escapeHtml(board.notes)}</p>` : ''}
+            </div>
+          </div>
+
+          <!-- Pestañas del tablero -->
+          <div class="flex gap-1.5 overflow-x-auto no-scrollbar pb-1">
+            ${tabs.map(t => `
+              <button type="button" data-board-tab="${t.id}"
+                class="px-4 py-2 rounded-xl text-xs font-bold whitespace-nowrap transition ${uiState.boardTab === t.id ? 'bg-slate-900 text-white shadow-xs' : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'}">
+                ${t.label}
+              </button>
+            `).join('')}
+          </div>
+
+          ${tabBody}
+        </div>
+      `;
+    }
+
+    function renderMapView() {
+      const boardsWithPos = appData.boards.filter(b => b.mapPos && (uiState.mapSectorFilter === 'TODOS' || b.sector === uiState.mapSectorFilter));
+      const placingBoard = uiState.placingBoardId ? appData.boards.find(b => b.id === uiState.placingBoardId) : null;
+
+      return `
+        <div class="max-w-6xl mx-auto px-4 py-5 space-y-4">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2.5">
+              <button type="button" data-nav="home" class="px-3.5 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-bold shadow-2xs">
+                ← Volver al Menú
+              </button>
+              <div>
+                <h1 class="text-lg sm:text-xl font-extrabold text-slate-900">Mapa Eléctrico de Planta · CASS</h1>
+                <p class="text-[11px] text-slate-500">${plantMapSourceLabel || 'Cargá la imagen JPG/PNG del plano para ubicar tableros'}</p>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+              ${isSupervisor() ? `
+                <label class="cursor-pointer px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-2xs">
+                  🖼️ Cargar Plano (JPG/PNG)
+                  <input type="file" id="inputMapImage" accept="image/*" class="hidden" />
+                </label>
+              ` : ''}
+              <div class="inline-flex rounded-xl bg-white border border-slate-300 overflow-hidden">
+                <button type="button" id="btnZoomOut" class="px-3 py-1.5 text-xs font-extrabold hover:bg-slate-100">−</button>
+                <span class="px-2.5 py-1.5 text-xs font-mono-tech font-bold border-x border-slate-200">${Math.round(uiState.mapZoom * 100)}%</span>
+                <button type="button" id="btnZoomIn" class="px-3 py-1.5 text-xs font-extrabold hover:bg-slate-100">+</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Controles de ubicación y filtro por sector -->
+          <div class="bg-white rounded-2xl border border-slate-200 p-3.5 shadow-2xs grid grid-cols-1 ${isSupervisor() ? 'md:grid-cols-2' : ''} gap-3">
+            ${isSupervisor() ? `
+              <div>
+                <label class="block text-[11px] font-bold text-slate-600 mb-1">1. Elegí un tablero para ubicarlo tocando el plano:</label>
+                <div class="flex gap-2">
+                  <select id="selectPlacingBoard" class="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-white">
+                    <option value="">-- Modo solo lectura (tocar pin abre ficha) --</option>
+                    ${appData.boards.map(b => `
+                      <option value="${escapeHtml(b.id)}" ${uiState.placingBoardId === b.id ? 'selected' : ''}>
+                        ${escapeHtml(b.id)} · ${escapeHtml(b.name)} (${escapeHtml(b.sector)}) ${b.mapPos ? '✓' : ''}
+                      </option>
+                    `).join('')}
+                  </select>
+                  ${placingBoard && placingBoard.mapPos ? `
+                    <button type="button" id="btnClearBoardPin" class="px-3 py-2 rounded-xl bg-red-50 text-red-600 text-xs font-bold whitespace-nowrap">Quitar pin</button>
+                  ` : ''}
+                </div>
+              </div>
+            ` : ''}
+
+            <div>
+              <label class="block text-[11px] font-bold text-slate-600 mb-1">${isSupervisor() ? '2. Filtrar pines visibles por sector de CASS:' : 'Filtrar tableros visibles por sector de CASS (tocá un pin para ver el tablero):'}</label>
+              <select id="selectMapSectorFilter" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-white">
+                <option value="TODOS">Mostrar todos los sectores (${appData.boards.filter(b => b.mapPos).length} ubicados)</option>
+                ${CASS_SECTORS.map(sec => `<option value="${escapeHtml(sec)}" ${uiState.mapSectorFilter === sec ? 'selected' : ''}>${escapeHtml(sec)}</option>`).join('')}
+              </select>
+            </div>
+          </div>
+
+          ${(isSupervisor() && placingBoard) ? `
+            <div class="px-4 py-2.5 rounded-xl bg-amber-100 border border-amber-300 text-amber-950 text-xs font-bold flex items-center justify-between">
+              <span>📍 Tocá en el plano el punto exacto donde está ubicado <strong>${escapeHtml(placingBoard.id)} (${escapeHtml(placingBoard.sector)})</strong></span>
+              <button type="button" id="btnCancelPlacing" class="underline ml-2">Cancelar</button>
+            </div>
+          ` : ''}
+
+          <!-- Lienzo del mapa -->
+          <div class="bg-slate-200 rounded-2xl border border-slate-300 overflow-auto max-h-[68vh] relative">
+            ${!plantMapDataUrl ? `
+              <div class="p-10 text-center space-y-3 bg-white">
+                <p class="text-3xl">🗺️</p>
+                <h3 class="text-base font-extrabold text-slate-900">Plano de planta aún no cargado</h3>
+                <p class="text-xs text-slate-600 max-w-md mx-auto">
+                  Tocá <strong>🖼️ Cargar Plano (JPG/PNG)</strong> arriba para subir la imagen del plano eléctrico de CASS, o guardá tu imagen como <code>plano.jpg</code> en la misma carpeta de Netlify.
+                </p>
+              </div>
+            ` : `
+              <div id="mapCanvasWrapper" style="width: ${uiState.mapZoom * 100}%; min-width: 100%;" class="relative select-none ${placingBoard ? 'cursor-crosshair' : 'cursor-pointer'}">
+                <img id="plantMapImg" src="${plantMapDataUrl}" alt="Plano Eléctrico CASS" class="w-full h-auto block" />
+                ${boardsWithPos.map(b => `
+                  <button type="button" data-pin-board="${escapeHtml(b.id)}"
+                    style="left: ${b.mapPos.x}%; top: ${b.mapPos.y}%;"
+                    title="${escapeHtml(b.id)} · ${escapeHtml(b.name)} (${escapeHtml(b.sector)})"
+                    class="absolute -translate-x-1/2 -translate-y-full group z-10 ${uiState.placingBoardId === b.id ? 'map-pin-active' : ''}">
+                    <span class="px-2 py-1 rounded-lg bg-slate-900 group-hover:bg-amber-400 text-amber-300 group-hover:text-slate-950 font-mono-tech text-[11px] font-extrabold shadow-lg border border-white whitespace-nowrap block">
+                      ⚡ ${escapeHtml(b.id)}
+                    </span>
+                    <span class="w-2.5 h-2.5 bg-amber-400 border-2 border-slate-900 rounded-full block mx-auto -mt-1"></span>
+                  </button>
+                `).join('')}
+              </div>
+            `}
+          </div>
+        </div>
+      `;
+    }
+
+    function renderGuideView() {
+      return `
+        <div class="max-w-3xl mx-auto px-4 py-6 space-y-4">
+          <div class="flex items-center justify-between">
+            <h1 class="text-xl font-extrabold text-slate-900">Guía Rápida de Uso · CASS</h1>
+            <button type="button" data-nav="home" class="px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-xs font-bold">← Volver al Menú</button>
+          </div>
+          <div class="bg-white rounded-2xl border border-slate-200 p-5 space-y-4 text-xs text-slate-700 leading-relaxed">
+            <div>
+              <h3 class="font-extrabold text-slate-900 text-sm">1. Acceso por Legajo y Contraseña</h3>
+              <p>Cada técnico ingresa con su <strong>N° de Legajo</strong> y en su primer acceso coloca su <strong>N° de DNI</strong>. El sistema le pedirá crear una contraseña personal antes de operar.</p>
+            </div>
+            <div>
+              <h3 class="font-extrabold text-slate-900 text-sm">2. Cargar Tableros y Foto Real en Planta</h3>
+              <p>Tocá <strong>+ Nuevo Tablero</strong>, elegí uno de los 19 sectores reales de CASS, sacá una foto con la cámara del celular y agregá los circuitos o motores.</p>
+            </div>
+            <div>
+              <h3 class="font-extrabold text-slate-900 text-sm">3. Ubicar Tableros en el Mapa de Planta</h3>
+              <p>Entrá a <strong>🗺️ Mapa</strong>, cargá el plano JPG/PNG de la cooperativa, seleccioná un tablero de la lista y tocá su posición exacta en el plano para dejar fijado el pin.</p>
+            </div>
+            <div>
+              <h3 class="font-extrabold text-slate-900 text-sm">4. Imprimir y Escanear Códigos QR</h3>
+              <p>Dentro de cada tablero, en la pestaña <strong>Etiqueta QR</strong>, podés imprimir la etiqueta para pegarla en la puerta del gabinete y abrir su ficha al instante con el botón <strong>📷 Escanear QR</strong>.</p>
+            </div>
+          </div>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // RENDER PRINCIPAL Y CONEXIÓN DE EVENTOS
+    // =========================================================================
+    function renderApp() {
+      const root = document.getElementById('app');
+      if (!root) return;
+
+      // Bloqueo de acceso si no hay sesión iniciada o si falta cambiar la contraseña inicial
+      if (!currentUserSession || currentUserSession.mustChangePassword) {
+        root.innerHTML = renderAuthScreen();
+        bindAuthEvents();
+        return;
+      }
+
+      const showTopBar = !(uiState.view === 'home' && appData.boards.length === 0);
+
+      let mainContent = '';
+      if (uiState.view === 'home') mainContent = renderHomeView();
+      else if (uiState.view === 'board') mainContent = renderBoardDetailView();
+      else if (uiState.view === 'map') mainContent = renderMapView();
+      else if (uiState.view === 'guide') mainContent = renderGuideView();
+
+      root.innerHTML = `
+        ${showTopBar ? `
+          <header class="bg-slate-950 text-white sticky top-0 z-30 safe-top border-b border-slate-800">
+            <div class="max-w-6xl mx-auto px-4 py-2.5 flex items-center justify-between gap-2">
+              <button type="button" data-nav="home" class="flex items-center gap-2.5 text-left">
+                ${renderBrandLogo('sm')}
+                <div class="hidden sm:block">
+                  <p class="text-xs font-extrabold tracking-wide text-amber-400">MAPEO ELÉCTRICO QR</p>
+                  <p class="text-[10px] text-slate-400">Mantenimiento · CASS</p>
+                </div>
+              </button>
+
+              <nav class="flex items-center gap-1.5">
+                <button type="button" data-nav="home" class="px-3 py-1.5 rounded-xl text-xs font-bold ${uiState.view === 'home' ? 'bg-amber-400 text-slate-950' : 'text-slate-300 hover:bg-slate-800'}">🏠 Menú</button>
+                <button type="button" data-nav="map" class="px-3 py-1.5 rounded-xl text-xs font-bold ${uiState.view === 'map' ? 'bg-amber-400 text-slate-950' : 'text-slate-300 hover:bg-slate-800'}">🗺️ Mapa</button>
+                ${isSupervisor() ? `<button type="button" data-action="supervisor-report" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-400/40 hover:bg-amber-500/30">📄 PDF</button>` : ''}
+                <button type="button" data-action="scan-qr" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-amber-300">📷 QR</button>
+                ${isSupervisor() ? `<button type="button" data-action="open-backup" class="px-2.5 py-1.5 rounded-xl text-xs font-bold text-slate-300 hover:bg-slate-800" title="Ajustes y Respaldo">⚙️</button>` : ''}
+                <button type="button" data-action="logout" class="px-2.5 py-1.5 rounded-xl text-xs font-bold text-red-300 hover:bg-red-950" title="Cerrar sesión (${escapeHtml(currentUserSession.legajo)})">Salir</button>
+              </nav>
+            </div>
+          </header>
+        ` : ''}
+
+        <main class="flex-1 pb-20 sm:pb-8">
+          ${mainContent}
+        </main>
+
+        <!-- Barra inferior móvil -->
+        <nav class="sm:hidden fixed bottom-0 inset-x-0 bg-slate-950 text-slate-300 border-t border-slate-800 z-30 safe-bottom grid grid-cols-5 text-[10px] font-bold">
+          <button type="button" data-nav="home" class="py-2 flex flex-col items-center gap-0.5 ${uiState.view === 'home' ? 'text-amber-400' : ''}">
+            <span class="text-base">🏠</span><span>Menú</span>
+          </button>
+          <button type="button" data-nav="map" class="py-2 flex flex-col items-center gap-0.5 ${uiState.view === 'map' ? 'text-amber-400' : ''}">
+            <span class="text-base">🗺️</span><span>Mapa</span>
+          </button>
+          <button type="button" data-action="scan-qr" class="py-2 flex flex-col items-center gap-0.5 text-amber-400">
+            <span class="text-base">📷</span><span>Escanear</span>
+          </button>
+          <button type="button" data-action="new-board" class="py-2 flex flex-col items-center gap-0.5">
+            <span class="text-base">➕</span><span>Cargar</span>
+          </button>
+          ${isSupervisor() ? `
+            <button type="button" data-action="open-backup" class="py-2 flex flex-col items-center gap-0.5">
+              <span class="text-base">⚙️</span><span>Ajustes</span>
+            </button>
+          ` : `
+            <button type="button" data-nav="guide" class="py-2 flex flex-col items-center gap-0.5 ${uiState.view === 'guide' ? 'text-amber-400' : ''}">
+              <span class="text-base">📖</span><span>Guía</span>
+            </button>
+          `}
+        </nav>
+      `;
+
+      bindViewEvents();
+    }
+
+    function bindAuthEvents() {
+      const supLoginForm = document.getElementById('supervisorLoginForm');
+      if (supLoginForm) {
+        supLoginForm.addEventListener('submit', (e) => {
+          e.preventDefault();
+          const fd = new FormData(supLoginForm);
+          const legajo = String(fd.get('legajo') || '').trim().toUpperCase();
+          const pass = String(fd.get('password') || '').trim();
+
+          const user = authorizedUsers.find(u => u.legajo.toUpperCase() === legajo && u.role === 'admin');
+          if (!user) {
+            showToast('Legajo de supervisión inválido.');
+            return;
+          }
+
+          if (user.mustChangePassword) {
+            if (pass !== user.dni) {
+              showToast('En tu primer ingreso debés colocar tu N° de DNI como contraseña.');
+              return;
+            }
+            saveUserSession({
+              legajo: user.legajo,
+              nombre: user.nombre,
+              role: 'admin',
+              mustChangePassword: true
+            });
+            renderApp();
+          } else {
+            if (pass !== user.password) {
+              showToast('Contraseña incorrecta.');
+              return;
+            }
+            saveUserSession({
+              legajo: user.legajo,
+              nombre: user.nombre,
+              role: 'admin',
+              mustChangePassword: false
+            });
+            renderApp();
+            showToast(`Bienvenido, ${user.nombre}`);
+          }
+        });
+      }
+
+      const techLoginForm = document.getElementById('techLoginForm');
+      if (techLoginForm) {
+        techLoginForm.addEventListener('submit', (e) => {
+          e.preventDefault();
+          const fd = new FormData(techLoginForm);
+          const username = String(fd.get('username') || '').trim().toUpperCase();
+          const pass = String(fd.get('password') || '').trim();
+
+          const user = authorizedUsers.find(u => u.legajo.toUpperCase() === username && u.role === 'tech');
+          if (!user) {
+            showToast('Usuario no encontrado. Crealo en "Crear mi usuario y clave".');
+            return;
+          }
+          if (pass !== user.password) {
+            showToast('Contraseña incorrecta.');
+            return;
+          }
+          saveUserSession({
+            legajo: user.legajo,
+            nombre: user.nombre,
+            role: 'tech',
+            mustChangePassword: false
+          });
+          renderApp();
+          showToast(`Bienvenido, ${user.nombre} (Mantenimiento)`);
+        });
+      }
+
+      const techRegisterForm = document.getElementById('techRegisterForm');
+      if (techRegisterForm) {
+        techRegisterForm.addEventListener('submit', (e) => {
+          e.preventDefault();
+          const fd = new FormData(techRegisterForm);
+          const nombre = String(fd.get('nombre') || '').trim();
+          const username = String(fd.get('username') || '').trim().toUpperCase();
+          const password = String(fd.get('password') || '').trim();
+          const confirmPassword = String(fd.get('confirmPassword') || '').trim();
+
+          if (!nombre || !username || password.length < 4) {
+            showToast('Completá todos los campos (clave mínimo 4 caracteres).');
+            return;
+          }
+          if (password !== confirmPassword) {
+            showToast('Las contraseñas no coinciden.');
+            return;
+          }
+          if (authorizedUsers.some(u => u.legajo.toUpperCase() === username)) {
+            showToast('Ese usuario o legajo ya existe. Elegí otro o iniciá sesión.');
+            return;
+          }
+
+          authorizedUsers.push({
+            legajo: username,
+            nombre,
+            dni: '',
+            password,
+            mustChangePassword: false,
+            role: 'tech'
+          });
+          saveAuthorizedUsers();
+
+          saveUserSession({
+            legajo: username,
+            nombre,
+            role: 'tech',
+            mustChangePassword: false
+          });
+          uiState.techAuthSubTab = 'login';
+          renderApp();
+          showToast(`Usuario ${username} creado. ¡Bienvenido, ${nombre}!`);
+        });
+      }
+
+      const changeForm = document.getElementById('forceChangePassForm');
+      if (changeForm) {
+        changeForm.addEventListener('submit', (e) => {
+          e.preventDefault();
+          const fd = new FormData(changeForm);
+          const newPass = String(fd.get('newPass') || '').trim();
+          const confirmPass = String(fd.get('confirmPass') || '').trim();
+
+          if (newPass.length < 4) {
+            showToast('La nueva contraseña debe tener al menos 4 caracteres.');
+            return;
+          }
+          if (newPass !== confirmPass) {
+            showToast('Las contraseñas no coinciden.');
+            return;
+          }
+
+          const user = authorizedUsers.find(u => u.legajo === currentUserSession.legajo);
+          if (!user) return;
+          if (newPass === user.dni) {
+            showToast('La nueva contraseña debe ser distinta a tu DNI.');
+            return;
+          }
+
+          user.password = newPass;
+          user.mustChangePassword = false;
+          saveAuthorizedUsers();
+
+          saveUserSession({
+            legajo: user.legajo,
+            nombre: user.nombre,
+            role: user.role,
+            mustChangePassword: false
+          });
+          renderApp();
+          showToast('Contraseña personal guardada. ¡Bienvenido!');
+        });
+      }
+    }
+
+    function bindViewEvents() {
+      const heroLogoInput = document.getElementById('inputHeroLogo');
+      if (heroLogoInput) {
+        heroLogoInput.addEventListener('change', (ev) => {
+          const file = ev.target.files && ev.target.files[0];
+          if (file) handleLogoUpload(file);
+        });
+      }
+
+      const searchIn = document.getElementById('searchBoardsInput');
+      if (searchIn) {
+        searchIn.addEventListener('input', (e) => {
+          uiState.searchQuery = e.target.value;
+          renderApp();
+        });
+      }
+
+      const sectorSel = document.getElementById('filterSectorSelect');
+      if (sectorSel) {
+        sectorSel.addEventListener('change', (e) => {
+          uiState.sectorFilter = e.target.value;
+          renderApp();
+        });
+      }
+
+      const clearBtn = document.getElementById('btnClearFilters');
+      if (clearBtn) {
+        clearBtn.addEventListener('click', () => {
+          uiState.searchQuery = '';
+          uiState.sectorFilter = 'TODOS';
+          renderApp();
+        });
+      }
+
+      const viewPhotoBtn = document.getElementById('btnViewFullPhoto');
+      if (viewPhotoBtn) {
+        viewPhotoBtn.addEventListener('click', () => {
+          const board = appData.boards.find(b => b.id === uiState.selectedBoardId);
+          openPhotoViewerModal(board);
+        });
+      }
+
+      // Render QR del tablero
+      const qrBox = document.getElementById('boardQrCanvas');
+      if (qrBox && typeof QRCode !== 'undefined' && uiState.selectedBoardId) {
+        qrBox.innerHTML = '';
+        const qrUrl = `${window.location.origin}${window.location.pathname}#tablero/${encodeURIComponent(uiState.selectedBoardId)}`;
+        new QRCode(qrBox, {
+          text: qrUrl,
+          width: 180,
+          height: 180,
+          colorDark: '#0f172a',
+          colorLight: '#ffffff',
+          correctLevel: QRCode.CorrectLevel.M
+        });
+      }
+
+      const printBtn = document.getElementById('btnPrintBoardQr');
+      if (printBtn) {
+        printBtn.addEventListener('click', () => {
+          const board = appData.boards.find(b => b.id === uiState.selectedBoardId);
+          const canvas = document.querySelector('#boardQrCanvas canvas');
+          const img = document.querySelector('#boardQrCanvas img');
+          const qrSrc = canvas ? canvas.toDataURL() : (img ? img.src : '');
+          if (!board || !qrSrc) return;
+          const printArea = document.getElementById('printArea');
+          printArea.innerHTML = `
+            <div style="border: 3px solid #0f172a; border-radius: 16px; padding: 24px; text-align: center; font-family: sans-serif; width: 300px;">
+              <div style="font-weight: 900; font-size: 16px; color: #1e3a8a;">CASS · MANTENIMIENTO</div>
+              <div style="font-size: 11px; color: #475569; margin-bottom: 12px;">Cooperativa Arrocera de San Salvador</div>
+              <img src="${qrSrc}" style="width: 190px; height: 190px; margin: 0 auto;" />
+              <div style="font-family: monospace; font-size: 24px; font-weight: 900; margin-top: 12px;">${escapeHtml(board.id)}</div>
+              <div style="font-size: 13px; font-weight: 700; margin-top: 4px;">${escapeHtml(board.name)}</div>
+              <div style="font-size: 11px; color: #334155; margin-top: 2px;">Sector: ${escapeHtml(board.sector)}</div>
+            </div>
+          `;
+          printArea.classList.remove('hidden');
+          window.print();
+          printArea.classList.add('hidden');
+        });
+      }
+
+      // Eventos del Mapa Interactivo
+      const mapInput = document.getElementById('inputMapImage');
+      if (mapInput) {
+        mapInput.addEventListener('change', async (ev) => {
+          const file = ev.target.files && ev.target.files[0];
+          if (!file) return;
+          try {
+            const compressed = await compressImageFile(file, 2000, 0.84);
+            await persistPlantMapPermanent(compressed, `Plano oficial: ${file.name}`);
+            renderApp();
+            showToast('Plano guardado de forma permanente en el dispositivo.');
+          } catch (e) {
+            showToast('No se pudo cargar la imagen del plano.');
+          }
+        });
+      }
+
+      const zoomIn = document.getElementById('btnZoomIn');
+      const zoomOut = document.getElementById('btnZoomOut');
+      if (zoomIn) {
+        zoomIn.addEventListener('click', () => {
+          uiState.mapZoom = Math.min(2.5, Number((uiState.mapZoom + 0.25).toFixed(2)));
+          renderApp();
+        });
+      }
+      if (zoomOut) {
+        zoomOut.addEventListener('click', () => {
+          uiState.mapZoom = Math.max(1, Number((uiState.mapZoom - 0.25).toFixed(2)));
+          renderApp();
+        });
+      }
+
+      const placingSel = document.getElementById('selectPlacingBoard');
+      if (placingSel) {
+        placingSel.addEventListener('change', (e) => {
+          uiState.placingBoardId = e.target.value;
+          renderApp();
+        });
+      }
+
+      const mapSecSel = document.getElementById('selectMapSectorFilter');
+      if (mapSecSel) {
+        mapSecSel.addEventListener('change', (e) => {
+          uiState.mapSectorFilter = e.target.value;
+          renderApp();
+        });
+      }
+
+      const cancelPlacingBtn = document.getElementById('btnCancelPlacing');
+      if (cancelPlacingBtn) {
+        cancelPlacingBtn.addEventListener('click', () => {
+          uiState.placingBoardId = '';
+          renderApp();
+        });
+      }
+
+      const clearPinBtn = document.getElementById('btnClearBoardPin');
+      if (clearPinBtn) {
+        clearPinBtn.addEventListener('click', () => {
+          const b = appData.boards.find(x => x.id === uiState.placingBoardId);
+          if (b) {
+            b.mapPos = null;
+            saveData();
+            renderApp();
+            showToast(`Pin quitado de ${b.id}.`);
+          }
+        });
+      }
+
+      const mapWrapper = document.getElementById('mapCanvasWrapper');
+      if (mapWrapper) {
+        mapWrapper.addEventListener('click', (e) => {
+          if (!isSupervisor() || !uiState.placingBoardId) return;
+          if (e.target.closest('[data-pin-board]')) return;
+          const rect = mapWrapper.getBoundingClientRect();
+          const x = Number((((e.clientX - rect.left) / rect.width) * 100).toFixed(2));
+          const y = Number((((e.clientY - rect.top) / rect.height) * 100).toFixed(2));
+          const board = appData.boards.find(b => b.id === uiState.placingBoardId);
+          if (board) {
+            board.mapPos = { x, y };
+            saveData();
+            uiState.placingBoardId = '';
+            renderApp();
+            showToast(`Tablero ${board.id} ubicado en el plano.`);
+          }
+        });
+      }
+    }
+
+    // Delegación global de clics en toda la aplicación
+    document.addEventListener('click', (e) => {
+      const authTabBtn = e.target.closest('[data-auth-tab]');
+      if (authTabBtn) {
+        uiState.authTab = authTabBtn.getAttribute('data-auth-tab');
+        renderApp();
+        return;
+      }
+
+      const techSubBtn = e.target.closest('[data-tech-subtab]');
+      if (techSubBtn) {
+        uiState.techAuthSubTab = techSubBtn.getAttribute('data-tech-subtab');
+        renderApp();
+        return;
+      }
+
+      const navBtn = e.target.closest('[data-nav]');
+      if (navBtn) {
+        navigateTo(navBtn.getAttribute('data-nav'));
+        return;
+      }
+
+      const actionBtn = e.target.closest('[data-action]');
+      if (actionBtn) {
+        const act = actionBtn.getAttribute('data-action');
+        if (act === 'new-board') openBoardModal();
+        else if (act === 'scan-qr') openQrScannerModal();
+        else if (act === 'open-backup') openBackupModal();
+        else if (act === 'supervisor-report') openSupervisorReportModal();
+        else if (act === 'install-app') triggerInstallApp();
+        else if (act === 'close-modal') closeModal();
+        else if (act === 'logout') logoutUser();
+        return;
+      }
+
+      const openBoardBtn = e.target.closest('[data-open-board]');
+      if (openBoardBtn) {
+        navigateTo('board', openBoardBtn.getAttribute('data-open-board'));
+        return;
+      }
+
+      const pinBoardBtn = e.target.closest('[data-pin-board]');
+      if (pinBoardBtn) {
+        navigateTo('board', pinBoardBtn.getAttribute('data-pin-board'));
+        return;
+      }
+
+      const mapBoardBtn = e.target.closest('[data-map-board]');
+      if (mapBoardBtn) {
+        openBoardOnMap(mapBoardBtn.getAttribute('data-map-board'));
+        return;
+      }
+
+      const editBoardBtn = e.target.closest('[data-edit-board]');
+      if (editBoardBtn) {
+        openBoardModal(editBoardBtn.getAttribute('data-edit-board'));
+        return;
+      }
+
+      const delBoardBtn = e.target.closest('[data-delete-board]');
+      if (delBoardBtn) {
+        deleteBoard(delBoardBtn.getAttribute('data-delete-board'));
+        return;
+      }
+
+      const tabBtn = e.target.closest('[data-board-tab]');
+      if (tabBtn) {
+        uiState.boardTab = tabBtn.getAttribute('data-board-tab');
+        renderApp();
+        return;
+      }
+
+      const addLoadBtn = e.target.closest('[data-add-load]');
+      if (addLoadBtn) {
+        openLoadModal(addLoadBtn.getAttribute('data-add-load'));
+        return;
+      }
+
+      const editLoadBtn = e.target.closest('[data-edit-load]');
+      if (editLoadBtn && uiState.selectedBoardId) {
+        openLoadModal(uiState.selectedBoardId, editLoadBtn.getAttribute('data-edit-load'));
+        return;
+      }
+
+      const delLoadBtn = e.target.closest('[data-delete-load]');
+      if (delLoadBtn && uiState.selectedBoardId) {
+        deleteLoad(uiState.selectedBoardId, delLoadBtn.getAttribute('data-delete-load'));
+        return;
+      }
+
+      const addTermBtn = e.target.closest('[data-add-terminal]');
+      if (addTermBtn) {
+        openTerminalModal(addTermBtn.getAttribute('data-add-terminal'));
+        return;
+      }
+
+      const addMeasBtn = e.target.closest('[data-add-measurement]');
+      if (addMeasBtn) {
+        openMeasurementModal(addMeasBtn.getAttribute('data-add-measurement'));
+        return;
+      }
+
+      const copyBtn = e.target.closest('[data-copy-text]');
+      if (copyBtn) {
+        copyTextToClipboard(copyBtn.getAttribute('data-copy-text'));
+        return;
+      }
+
+      const resetUserBtn = e.target.closest('[data-reset-user-pass]');
+      if (resetUserBtn) {
+        const leg = resetUserBtn.getAttribute('data-reset-user-pass');
+        const u = authorizedUsers.find(x => x.legajo === leg);
+        if (u) {
+          u.password = '';
+          u.mustChangePassword = true;
+          saveAuthorizedUsers();
+          openUsersManagerModal();
+          showToast(`Clave blanqueada. Legajo ${leg} ingresará con su DNI.`);
+        }
+        return;
+      }
+
+      const delUserBtn = e.target.closest('[data-delete-user]');
+      if (delUserBtn) {
+        const leg = delUserBtn.getAttribute('data-delete-user');
+        authorizedUsers = authorizedUsers.filter(x => x.legajo !== leg);
+        saveAuthorizedUsers();
+        openUsersManagerModal();
+        showToast(`Legajo ${leg} eliminado.`);
+        return;
+      }
+    });
+
+    // Inicialización segura
+    function initApp() {
+      try {
+        setupPwaManifestAndIcon();
+        hydratePersistentAssets();
+
+        const modalCloseBtn = document.getElementById('modalCloseBtn');
+        const modalBackdrop = document.getElementById('modalBackdrop');
+        if (modalCloseBtn) modalCloseBtn.addEventListener('click', closeModal);
+        if (modalBackdrop) {
+          modalBackdrop.addEventListener('click', (e) => {
+            if (e.target === modalBackdrop) closeModal();
+          });
+        }
+
+        const hash = window.location.hash || '';
+        if (hash.startsWith('#tablero/')) {
+          const id = decodeURIComponent(hash.replace('#tablero/', '')).trim();
+          if (id && appData.boards.some(b => b.id === id)) {
+            uiState.view = 'board';
+            uiState.selectedBoardId = id;
+          }
+        }
+        renderApp();
+      } catch (err) {
+        console.error('Error al iniciar CASS Mapeo QR:', err);
+      }
+    }
+
+    if (document.readyState === 'loading') {
+      document.addEventListener('DOMContentLoaded', initApp);
+    } else {
+      initApp();
+    }
+  </script>
+</body>
+</html>
