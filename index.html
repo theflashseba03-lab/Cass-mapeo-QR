@@ -136,6 +136,59 @@
       'Laboratorio'
     ];
 
+    const BOARD_TYPES = [
+      {
+        value: 'tgbt',
+        label: 'Tablero General/Principal de Baja Tensión (TGBT)',
+        shortLabel: 'TGBT · General/Principal',
+        isPrincipal: true
+      },
+      {
+        value: 'ccm',
+        label: 'Centro de Control de Motores (CCM o MCC)',
+        shortLabel: 'Seccional · CCM / MCC',
+        isPrincipal: false
+      },
+      {
+        value: 'distribucion',
+        label: 'Tablero de Distribución',
+        shortLabel: 'Seccional · Distribución',
+        isPrincipal: false
+      },
+      {
+        value: 'fuerza',
+        label: 'Tablero de Fuerza',
+        shortLabel: 'Seccional · Fuerza',
+        isPrincipal: false
+      },
+      {
+        value: 'alumbrado',
+        label: 'Tablero de Alumbrado',
+        shortLabel: 'Seccional · Alumbrado',
+        isPrincipal: false
+      },
+      {
+        value: 'factor_potencia',
+        label: 'Tablero de Corrección de Factor de Potencia',
+        shortLabel: 'Seccional · Factor de Potencia',
+        isPrincipal: false
+      }
+    ];
+
+    function getBoardTypeMeta(rawType) {
+      if (rawType === 'principal' || rawType === 'tgbt') {
+        return BOARD_TYPES[0];
+      }
+      if (!rawType || rawType === 'seccional') {
+        return BOARD_TYPES[2];
+      }
+      return BOARD_TYPES.find(t => t.value === rawType) || BOARD_TYPES[2];
+    }
+
+    function isPrincipalBoardType(rawType) {
+      return getBoardTypeMeta(rawType).isPrincipal;
+    }
+
     const INITIAL_DATA = {
       boards: []
     };
@@ -158,6 +211,7 @@
       searchQuery: '',
       sectorFilter: 'TODOS',
       mapSectorFilter: 'TODOS',
+      mapShowConnections: true,
       mapZoom: 1,
       placingBoardId: '',
       draftBoardPhoto: '',
@@ -716,34 +770,64 @@
 
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label class="block text-xs font-bold text-slate-700 mb-1">Código / ID del Tablero *</label>
-                <input type="text" name="id" required placeholder="Ej: TGP-01" value="${escapeHtml(board ? board.id : prefillId)}"
-                  class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-mono-tech uppercase focus:ring-2 focus:ring-amber-400 outline-none" />
+                <label class="block text-xs font-bold text-slate-700 mb-1">Tipo / Jerarquía de Tablero *</label>
+                <select name="boardType" id="selectBoardType" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-bold bg-white focus:ring-2 focus:ring-amber-400 outline-none">
+                  ${(() => {
+                    const currentTypeVal = board ? getBoardTypeMeta(board.boardType).value : 'tgbt';
+                    return `
+                      <optgroup label="Tablero Principal (Aguas Arriba)">
+                        <option value="tgbt" ${currentTypeVal === 'tgbt' ? 'selected' : ''}>🏢 Tablero General/Principal de Baja Tensión (TGBT)</option>
+                      </optgroup>
+                      <optgroup label="Tableros Seccionales del Tablero General">
+                        ${BOARD_TYPES.filter(t => !t.isPrincipal).map(t => `
+                          <option value="${t.value}" ${currentTypeVal === t.value ? 'selected' : ''}>⚡ ${escapeHtml(t.label)}</option>
+                        `).join('')}
+                      </optgroup>
+                    `;
+                  })()}
+                </select>
               </div>
               <div>
-                <label class="block text-xs font-bold text-slate-700 mb-1">Sector / Ubicación CASS *</label>
-                <select name="sector" required class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white focus:ring-2 focus:ring-amber-400 outline-none">
-                  ${buildSectorOptionsHtml(board ? board.sector : CASS_SECTORS[0])}
-                </select>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Código / ID del Tablero *</label>
+                <input type="text" name="id" required placeholder="Ej: TGP-01 / TS-01" value="${escapeHtml(board ? board.id : prefillId)}"
+                  class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-mono-tech uppercase focus:ring-2 focus:ring-amber-400 outline-none" />
               </div>
             </div>
 
-            <div>
-              <label class="block text-xs font-bold text-slate-700 mb-1">Nombre Descriptivo *</label>
-              <input type="text" name="name" required placeholder="Ej: Tablero General Molino Arrocero" value="${escapeHtml(board ? board.name : '')}"
-                class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:ring-2 focus:ring-amber-400 outline-none" />
+            <!-- Datos específicos cuando se selecciona Tablero de Corrección de Factor de Potencia -->
+            <div id="powerFactorFieldsBox" class="${(board && getBoardTypeMeta(board.boardType).value === 'factor_potencia') ? '' : 'hidden'} p-3.5 rounded-2xl bg-indigo-50/70 border border-indigo-200 space-y-3">
+              <div class="flex items-center justify-between">
+                <span class="text-xs font-extrabold text-indigo-950">🔋 Datos de Batería de Capacitores (Factor de Potencia)</span>
+              </div>
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">Potencia Reactiva Total (kVAr) *</label>
+                  <input type="text" name="pfTotalKvar" placeholder="Ej: 150 kVAr" value="${escapeHtml(board && board.pfConfig ? board.pfConfig.totalKvar : '')}"
+                    class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm font-mono-tech bg-white focus:ring-2 focus:ring-indigo-400 outline-none" />
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">Cantidad de Pasos</label>
+                  <input type="number" min="1" max="24" name="pfStepsCount" placeholder="Ej: 6" value="${escapeHtml(board && board.pfConfig ? board.pfConfig.stepsCount : '')}"
+                    class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm font-mono-tech bg-white focus:ring-2 focus:ring-indigo-400 outline-none" />
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-slate-700 mb-1">Cos φ Objetivo</label>
+                  <input type="text" name="pfTargetCos" placeholder="Ej: 0.96 ind." value="${escapeHtml(board && board.pfConfig ? board.pfConfig.targetCos : '0.96')}"
+                    class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm font-mono-tech bg-white focus:ring-2 focus:ring-indigo-400 outline-none" />
+                </div>
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Tipo / Modelo de Controlador Automático *</label>
+                <input type="text" name="pfController" placeholder="Ej: Lovato DCRG8 / Circutor Computer Smart / Schneider VarPlus Logic" value="${escapeHtml(board && board.pfConfig ? board.pfConfig.controller : '')}"
+                  class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-sm bg-white focus:ring-2 focus:ring-indigo-400 outline-none" />
+              </div>
             </div>
 
             <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
-                <label class="block text-xs font-bold text-slate-700 mb-1">Alimentado desde</label>
-                <input type="text" name="fedFrom" placeholder="Ej: Transformador 1" value="${escapeHtml(board ? board.fedFrom : '')}"
-                  class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:ring-2 focus:ring-amber-400 outline-none" />
-              </div>
-              <div>
-                <label class="block text-xs font-bold text-slate-700 mb-1">Tensión Nominal</label>
-                <select name="voltage" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white focus:ring-2 focus:ring-amber-400 outline-none">
-                  ${['3x380V + N', '3x380V', '220V Monofásico', '24V CC / Comando'].map(v =>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Tensión Nominal *</label>
+                <select name="voltage" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold bg-white focus:ring-2 focus:ring-amber-400 outline-none">
+                  ${['3x380V + N', '3x380V', '220V + N', '24VCC'].map(v =>
                     `<option value="${v}" ${(board && board.voltage === v) ? 'selected' : ''}>${v}</option>`
                   ).join('')}
                 </select>
@@ -751,6 +835,11 @@
               <div>
                 <label class="block text-xs font-bold text-slate-700 mb-1">Interruptor General</label>
                 <input type="text" name="mainBreaker" placeholder="Ej: TM 3x250A" value="${escapeHtml(board ? board.mainBreaker : '')}"
+                  class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:ring-2 focus:ring-amber-400 outline-none" />
+              </div>
+              <div>
+                <label class="block text-xs font-bold text-slate-700 mb-1">Alimentado desde</label>
+                <input type="text" name="fedFrom" placeholder="Ej: TGP-01 / Transformador" value="${escapeHtml(board ? board.fedFrom : '')}"
                   class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm focus:ring-2 focus:ring-amber-400 outline-none" />
               </div>
             </div>
@@ -766,14 +855,19 @@
               <span class="text-xs font-semibold text-slate-700">Habilitar pestaña opcional de <strong>Borneras / Conectores</strong> en este tablero</span>
             </label>
 
-            ${board ? `
+            ${!board ? `
+              <label class="flex items-center gap-2.5 p-3 rounded-xl bg-amber-50 border border-amber-300 cursor-pointer">
+                <input type="checkbox" name="openQrAfterCreate" checked class="w-4 h-4 accent-amber-500 rounded" />
+                <span class="text-xs font-bold text-amber-950">🏷️ Generar / abrir Etiqueta con Código QR inmediatamente al crear el tablero</span>
+              </label>
+            ` : `
               <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 flex items-center justify-between gap-2">
-                <span class="text-xs font-semibold text-amber-900">¿Necesitás agregar nuevas cargas a este tablero?</span>
+                <span class="text-xs font-semibold text-amber-900">¿Necesitás agregar nuevas cargas o seccionales a este tablero?</span>
                 <button type="button" id="btnSaveAndAddLoad" class="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold whitespace-nowrap">
-                  + Guardar y Agregar Carga
+                  + Guardar y Agregar
                 </button>
               </div>
-            ` : ''}
+            `}
 
             <div class="flex items-center justify-end gap-2 pt-2 border-t border-slate-100">
               <button type="button" data-action="close-modal" class="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold">
@@ -822,6 +916,18 @@
         });
       }
 
+      const selectBoardTypeEl = document.getElementById('selectBoardType');
+      const pfFieldsBoxEl = document.getElementById('powerFactorFieldsBox');
+      if (selectBoardTypeEl && pfFieldsBoxEl) {
+        selectBoardTypeEl.addEventListener('change', () => {
+          if (selectBoardTypeEl.value === 'factor_potencia') {
+            pfFieldsBoxEl.classList.remove('hidden');
+          } else {
+            pfFieldsBoxEl.classList.add('hidden');
+          }
+        });
+      }
+
       document.getElementById('boardForm').addEventListener('submit', (e) => {
         e.preventDefault();
         const fd = new FormData(e.target);
@@ -839,8 +945,18 @@
           return;
         }
 
+        const selectedType = String(fd.get('boardType') || 'seccional');
+        const pfConfig = selectedType === 'factor_potencia' ? {
+          totalKvar: String(fd.get('pfTotalKvar') || '').trim(),
+          stepsCount: String(fd.get('pfStepsCount') || '').trim(),
+          targetCos: String(fd.get('pfTargetCos') || '').trim(),
+          controller: String(fd.get('pfController') || '').trim()
+        } : null;
+
         const payload = {
           id: newId,
+          boardType: selectedType,
+          pfConfig,
           name,
           sector,
           fedFrom: String(fd.get('fedFrom') || '').trim(),
@@ -866,6 +982,7 @@
             renderApp();
           }
         } else {
+          const openQrNow = fd.get('openQrAfterCreate') === 'on';
           const newBoard = {
             ...payload,
             createdAt: todayISO(),
@@ -880,6 +997,10 @@
           closeModal();
           showToast(`Tablero ${newBoard.id} creado.`);
           navigateTo('board', newBoard.id);
+          if (openQrNow) {
+            uiState.boardTab = 'qr';
+            renderApp();
+          }
         }
       });
     }
@@ -1006,6 +1127,9 @@
                 <div style="display: inline-block; background: #0f172a; color: #fbbf24; font-family: monospace; font-weight: 800; font-size: 13px; padding: 2px 8px; border-radius: 5px;">
                   ${idx + 1}. ${escapeHtml(b.id)}
                 </div>
+                <span style="font-size: 11px; font-weight: 700; color: #0f172a; background: #e2e8f0; padding: 2px 8px; border-radius: 5px; margin-left: 6px;">
+                  ${escapeHtml(getBoardTypeMeta(b.boardType).label)}
+                </span>
                 <span style="font-size: 11px; font-weight: 700; color: #92400e; background: #fef3c7; padding: 2px 8px; border-radius: 5px; margin-left: 6px;">
                   Sector: ${escapeHtml(b.sector)}
                 </span>
@@ -1026,17 +1150,27 @@
 
             ${b.notes ? `<p style="margin: 8px 0 0 0; font-size: 11px; color: #334155; background: #f8fafc; padding: 6px 8px; border-radius: 6px;"><strong>Obs.:</strong> ${escapeHtml(b.notes)}</p>` : ''}
 
+            ${(getBoardTypeMeta(b.boardType).value === 'factor_potencia' && b.pfConfig) ? `
+              <div style="margin: 8px 0 0 0; font-size: 11px; color: #1e1b4b; background: #eef2ff; border: 1px solid #c7d2fe; padding: 7px 9px; border-radius: 6px;">
+                <strong>🔋 Batería de Capacitores:</strong>
+                Potencia Reactiva Total: <strong>${escapeHtml(b.pfConfig.totalKvar || '-')}</strong> ·
+                Pasos configurados: <strong>${escapeHtml(b.pfConfig.stepsCount || b.loads.length || '-')}</strong> ·
+                Controlador: <strong>${escapeHtml(b.pfConfig.controller || '-')}</strong> ·
+                Cos φ Obj.: <strong>${escapeHtml(b.pfConfig.targetCos || '-')}</strong>
+              </div>
+            ` : ''}
+
             <div style="margin-top: 10px;">
-              <p style="margin: 0 0 5px 0; font-size: 11px; font-weight: 800; color: #1e293b;">Circuitos y Cargas Conectadas (${b.loads.length})</p>
+              <p style="margin: 0 0 5px 0; font-size: 11px; font-weight: 800; color: #1e293b;">${getBoardTypeMeta(b.boardType).value === 'factor_potencia' ? `Pasos de la Batería de Capacitores (${b.loads.length})` : `Circuitos y Cargas Conectadas (${b.loads.length})`}</p>
               ${b.loads.length === 0 ? `<p style="font-size: 11px; color: #64748b; margin: 0;">Sin cargas registradas en este tablero.</p>` : `
                 <table style="width: 100%; border-collapse: collapse; font-size: 10.5px;">
                   <thead>
                     <tr style="background: #f1f5f9; text-align: left;">
-                      <th style="border: 1px solid #cbd5e1; padding: 4px 6px;">Circ.</th>
-                      <th style="border: 1px solid #cbd5e1; padding: 4px 6px;">Equipo / Carga</th>
+                      <th style="border: 1px solid #cbd5e1; padding: 4px 6px;">${getBoardTypeMeta(b.boardType).value === 'factor_potencia' ? 'Paso' : 'Circ.'}</th>
+                      <th style="border: 1px solid #cbd5e1; padding: 4px 6px;">${getBoardTypeMeta(b.boardType).value === 'factor_potencia' ? 'Banco / Capacitor' : 'Equipo / Carga'}</th>
                       <th style="border: 1px solid #cbd5e1; padding: 4px 6px;">Tipo</th>
-                      <th style="border: 1px solid #cbd5e1; padding: 4px 6px;">Potencia</th>
-                      <th style="border: 1px solid #cbd5e1; padding: 4px 6px;">Protección</th>
+                      <th style="border: 1px solid #cbd5e1; padding: 4px 6px;">${getBoardTypeMeta(b.boardType).value === 'factor_potencia' ? 'Pot. (kVAr)' : 'Potencia'}</th>
+                      <th style="border: 1px solid #cbd5e1; padding: 4px 6px;">${getBoardTypeMeta(b.boardType).value === 'factor_potencia' ? 'Contactor / Prot.' : 'Protección'}</th>
                       <th style="border: 1px solid #cbd5e1; padding: 4px 6px;">Cable</th>
                       <th style="border: 1px solid #cbd5e1; padding: 4px 6px;">Estado</th>
                     </tr>
@@ -1340,46 +1474,84 @@
         return;
       }
 
-      openModal(existing ? `Editar Carga · ${existing.code}` : `Agregar Carga / Circuito · ${board.id}`, `
+      const boardMeta = getBoardTypeMeta(board.boardType);
+      const isPrincipal = boardMeta.isPrincipal;
+      const isPowerFactor = boardMeta.value === 'factor_potencia';
+      const availableSubBoards = appData.boards.filter(b => b.id !== board.id);
+
+      openModal(
+        existing
+          ? `Editar ${isPrincipal ? 'Salida / Seccional' : (isPowerFactor ? 'Paso de Batería' : 'Carga')} · ${existing.code}`
+          : (isPrincipal ? `Agregar Tablero Seccional Aguas Abajo · ${board.id}` : (isPowerFactor ? `Agregar Paso de Batería · ${board.id}` : `Agregar Carga / Circuito · ${board.id}`)),
+        `
         <form id="loadForm" class="space-y-3">
+          ${isPrincipal ? `
+            <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-2">
+              <label class="block text-xs font-extrabold text-amber-950">🏢 Vincular Tablero Seccional Registrado (Opcional)</label>
+              <select id="selectSubBoardLink" name="linkedBoardId" class="w-full px-3 py-2 rounded-xl border border-amber-300 text-xs font-bold bg-white">
+                <option value="">-- Cargar tablero seccional nuevo / manual --</option>
+                ${availableSubBoards.map(sb => `
+                  <option value="${escapeHtml(sb.id)}" ${(existing && existing.linkedBoardId === sb.id) ? 'selected' : ''}>
+                    ${escapeHtml(sb.id)} · ${escapeHtml(sb.name)} [${escapeHtml(getBoardTypeMeta(sb.boardType).shortLabel)} · ${escapeHtml(sb.sector)}]
+                  </option>
+                `).join('')}
+              </select>
+              <p class="text-[11px] text-amber-900">Al elegir un tablero seccional registrado, se completan sus datos automáticamente y se vincula su alimentación aguas arriba.</p>
+            </div>
+          ` : ''}
+
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label class="block text-xs font-bold text-slate-700 mb-1">N° Circuito / Térmica *</label>
-              <input type="text" name="code" required placeholder="Ej: Q1 / C-01" value="${escapeHtml(existing ? existing.code : `C-${String(board.loads.length + 1).padStart(2, '0')}`)}"
+              <label class="block text-xs font-bold text-slate-700 mb-1">${isPrincipal ? 'N° Salida / Interruptor *' : (isPowerFactor ? 'N° de Paso *' : 'N° Circuito / Térmica *')}</label>
+              <input type="text" name="code" required placeholder="${isPrincipal ? 'Ej: SAL-01 / Q1' : (isPowerFactor ? 'Ej: PASO-01' : 'Ej: Q1 / C-01')}" value="${escapeHtml(existing ? existing.code : `${isPrincipal ? 'SAL' : (isPowerFactor ? 'PASO' : 'C')}-${String(board.loads.length + 1).padStart(2, '0')}`)}"
                 class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm font-mono-tech uppercase" />
             </div>
             <div class="sm:col-span-2">
-              <label class="block text-xs font-bold text-slate-700 mb-1">Equipo / Carga Alimentada *</label>
-              <input type="text" name="name" required placeholder="Ej: Motor Elevador Cangilones N° 2" value="${escapeHtml(existing ? existing.name : '')}"
+              <label class="block text-xs font-bold text-slate-700 mb-1">${isPrincipal ? 'Tablero Seccional Alimentado (ID y Nombre) *' : (isPowerFactor ? 'Descripción del Banco / Capacitor *' : 'Equipo / Carga Alimentada *')}</label>
+              <input type="text" id="inputLoadName" name="name" required placeholder="${isPrincipal ? 'Ej: TS-ENV-01 · Tablero Seccional Envasadora' : (isPowerFactor ? 'Ej: Banco Capacitor Trifásico 25 kVAr (Paso 1)' : 'Ej: Motor Elevador Cangilones N° 2')}" value="${escapeHtml(existing ? existing.name : '')}"
                 class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm" />
             </div>
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label class="block text-xs font-bold text-slate-700 mb-1">Tipo de Carga</label>
-              <select name="type" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white">
-                ${['Motor Trifásico', 'Variador de Frecuencia (VFD)', 'Arrancador Suave', 'Iluminación', 'Tomas / Servicios', 'Comando / PLC', 'Resistencia / Calefacción', 'Otro'].map(t =>
-                  `<option value="${t}" ${(existing && existing.type === t) ? 'selected' : ''}>${t}</option>`
-                ).join('')}
-              </select>
+              <label class="block text-xs font-bold text-slate-700 mb-1">${isPrincipal ? 'Tipo de Tablero Seccional' : (isPowerFactor ? 'Tipo de Etapa / Capacitor' : 'Tipo de Carga')}</label>
+              ${isPrincipal ? `
+                <select id="inputLoadType" name="type" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white">
+                  ${BOARD_TYPES.filter(t => !t.isPrincipal).map(t => `
+                    <option value="${escapeHtml(t.label)}" ${(existing && existing.type === t.label) ? 'selected' : ''}>${escapeHtml(t.label)}</option>
+                  `).join('')}
+                </select>
+              ` : isPowerFactor ? `
+                <select name="type" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white">
+                  ${['Capacitor Trifásico Estándar', 'Capacitor Reforzado / Heavy Duty', 'Etapa con Reactor Antirresonancia', 'Etapa Fija (Sin Contactor)', 'Otro'].map(t =>
+                    `<option value="${t}" ${(existing && existing.type === t) ? 'selected' : ''}>${t}</option>`
+                  ).join('')}
+                </select>
+              ` : `
+                <select name="type" class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm bg-white">
+                  ${['Motor Trifásico', 'Variador de Frecuencia (VFD)', 'Arrancador Suave', 'Iluminación', 'Tomas / Servicios', 'Comando / PLC', 'Resistencia / Calefacción', 'Otro'].map(t =>
+                    `<option value="${t}" ${(existing && existing.type === t) ? 'selected' : ''}>${t}</option>`
+                  ).join('')}
+                </select>
+              `}
             </div>
             <div>
-              <label class="block text-xs font-bold text-slate-700 mb-1">Potencia / Consumo</label>
-              <input type="text" name="power" placeholder="Ej: 15 HP / 11 kW" value="${escapeHtml(existing ? existing.power : '')}"
+              <label class="block text-xs font-bold text-slate-700 mb-1">${isPrincipal ? 'Corriente Nominal / Potencia' : (isPowerFactor ? 'Potencia Reactiva del Paso (kVAr) *' : 'Potencia / Consumo')}</label>
+              <input type="text" name="power" placeholder="${isPrincipal ? 'Ej: 160 A / 85 kW' : (isPowerFactor ? 'Ej: 25 kVAr' : 'Ej: 15 HP / 11 kW')}" value="${escapeHtml(existing ? existing.power : '')}"
                 class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm" />
             </div>
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label class="block text-xs font-bold text-slate-700 mb-1">Protección / Guardamotor</label>
-              <input type="text" name="protection" placeholder="Ej: GM 20-25A" value="${escapeHtml(existing ? existing.protection : '')}"
+              <label class="block text-xs font-bold text-slate-700 mb-1">${isPowerFactor ? 'Contactor / Fusibles' : 'Protección / Interruptor'}</label>
+              <input type="text" id="inputLoadProtection" name="protection" placeholder="${isPrincipal ? 'Ej: TM Caja Moldeada 3x160A' : (isPowerFactor ? 'Ej: Contactor Cap. 25kVAr + NH 50A' : 'Ej: GM 20-25A')}" value="${escapeHtml(existing ? existing.protection : '')}"
                 class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm" />
             </div>
             <div>
-              <label class="block text-xs font-bold text-slate-700 mb-1">Sección Cable</label>
-              <input type="text" name="cable" placeholder="Ej: 4x6 mm²" value="${escapeHtml(existing ? existing.cable : '')}"
+              <label class="block text-xs font-bold text-slate-700 mb-1">Sección Cable / Acometida</label>
+              <input type="text" name="cable" placeholder="${isPrincipal ? 'Ej: 3x70+35 mm² Subt.' : (isPowerFactor ? 'Ej: 3x10 mm²' : 'Ej: 4x6 mm²')}" value="${escapeHtml(existing ? existing.cable : '')}"
                 class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm" />
             </div>
             <div>
@@ -1394,29 +1566,56 @@
 
           <div class="flex justify-end gap-2 pt-2 border-t border-slate-100">
             <button type="button" data-action="close-modal" class="px-4 py-2 rounded-xl bg-slate-100 text-xs font-bold">Cancelar</button>
-            <button type="submit" class="px-5 py-2 rounded-xl bg-amber-400 text-slate-950 text-xs font-extrabold">Guardar Carga</button>
+            <button type="submit" class="px-5 py-2 rounded-xl bg-amber-400 text-slate-950 text-xs font-extrabold">${isPrincipal ? 'Guardar Seccional' : (isPowerFactor ? 'Guardar Paso' : 'Guardar Carga')}</button>
           </div>
         </form>
       `);
 
+      const subSelect = document.getElementById('selectSubBoardLink');
+      if (subSelect) {
+        subSelect.addEventListener('change', (ev) => {
+          const targetId = ev.target.value;
+          const targetBoard = appData.boards.find(x => x.id === targetId);
+          if (targetBoard) {
+            const nameIn = document.getElementById('inputLoadName');
+            const typeIn = document.getElementById('inputLoadType');
+            const protIn = document.getElementById('inputLoadProtection');
+            if (nameIn) nameIn.value = `${targetBoard.id} · ${targetBoard.name} (${targetBoard.sector})`;
+            if (typeIn) {
+              const meta = getBoardTypeMeta(targetBoard.boardType);
+              if (!meta.isPrincipal) typeIn.value = meta.label;
+            }
+            if (protIn && !protIn.value && targetBoard.mainBreaker) protIn.value = targetBoard.mainBreaker;
+          }
+        });
+      }
+
       document.getElementById('loadForm').addEventListener('submit', (e) => {
         e.preventDefault();
         const fd = new FormData(e.target);
+        const linkedBoardId = String(fd.get('linkedBoardId') || '').trim();
         const loadPayload = {
           code: String(fd.get('code') || '').trim().toUpperCase(),
           name: String(fd.get('name') || '').trim(),
-          type: String(fd.get('type') || 'Motor Trifásico'),
+          type: String(fd.get('type') || (isPrincipal ? 'Tablero de Distribución' : 'Motor Trifásico')),
           power: String(fd.get('power') || '').trim(),
           protection: String(fd.get('protection') || '').trim(),
           cable: String(fd.get('cable') || '').trim(),
-          status: String(fd.get('status') || 'Operativo')
+          status: String(fd.get('status') || 'Operativo'),
+          linkedBoardId
         };
+        if (linkedBoardId) {
+          const linkedBoard = appData.boards.find(x => x.id === linkedBoardId);
+          if (linkedBoard && !linkedBoard.fedFrom) {
+            linkedBoard.fedFrom = `${board.id} (${board.name})`;
+          }
+        }
         if (existing) {
           Object.assign(existing, loadPayload);
-          showToast('Carga actualizada.');
+          showToast(isPrincipal ? 'Tablero seccional actualizado.' : (isPowerFactor ? 'Paso de batería actualizado.' : 'Carga actualizada.'));
         } else {
           board.loads.push({ id: 'L-' + Date.now(), ...loadPayload });
-          showToast('Carga agregada al tablero.');
+          showToast(isPrincipal ? 'Tablero seccional agregado aguas abajo.' : (isPowerFactor ? 'Paso de batería agregado.' : 'Carga agregada al tablero.'));
         }
         board.updatedAt = todayISO();
         saveData();
@@ -1858,7 +2057,9 @@
             </div>
           ` : `
             <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-              ${filteredBoards.map(b => `
+              ${filteredBoards.map(b => {
+                const typeMeta = getBoardTypeMeta(b.boardType);
+                return `
                 <div class="bg-white rounded-2xl border border-slate-200 shadow-xs hover:border-amber-400 transition overflow-hidden flex flex-col">
                   <div data-open-board="${escapeHtml(b.id)}" class="p-4 flex gap-3.5 cursor-pointer flex-1">
                     ${b.photo ? `
@@ -1866,18 +2067,19 @@
                     ` : `
                       <div class="w-20 h-20 rounded-xl bg-slate-900 text-amber-400 flex flex-col items-center justify-center shrink-0 font-mono-tech">
                         <span class="text-xs font-extrabold">${escapeHtml(b.id)}</span>
-                        <span class="text-[10px] text-slate-400 mt-0.5">⚡ Tablero</span>
+                        <span class="text-[10px] text-slate-400 mt-0.5">${typeMeta.isPrincipal ? '🏢 TGBT' : '⚡ Secc.'}</span>
                       </div>
                     `}
                     <div class="min-w-0 flex-1 space-y-1">
-                      <div class="flex items-center gap-2">
+                      <div class="flex flex-wrap items-center gap-1.5">
                         <span class="px-2 py-0.5 rounded-md bg-slate-900 text-amber-300 font-mono-tech text-xs font-bold">${escapeHtml(b.id)}</span>
+                        <span class="px-2 py-0.5 rounded-md ${typeMeta.isPrincipal ? 'bg-amber-100 text-amber-900' : 'bg-slate-100 text-slate-700'} text-[10px] font-extrabold">${escapeHtml(typeMeta.shortLabel)}</span>
                         <span class="text-[11px] font-bold text-slate-500 truncate">${escapeHtml(b.sector)}</span>
                       </div>
                       <h3 class="text-sm font-extrabold text-slate-900 truncate">${escapeHtml(b.name)}</h3>
                       <p class="text-xs text-slate-500 truncate">${b.fedFrom ? `Desde: ${escapeHtml(b.fedFrom)} · ` : ''}${escapeHtml(b.voltage)}</p>
                       <div class="flex items-center gap-2 pt-1 text-[11px] font-semibold text-slate-600">
-                        <span class="px-2 py-0.5 rounded-full bg-slate-100">⚡ ${b.loads.length} carga(s)</span>
+                        <span class="px-2 py-0.5 rounded-full bg-slate-100">${typeMeta.isPrincipal ? `🏢 ${b.loads.length} seccional(es)` : `⚡ ${b.loads.length} carga(s)`}</span>
                         ${b.mapPos ? `<span class="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700">📍 En mapa</span>` : ''}
                       </div>
                     </div>
@@ -1894,7 +2096,8 @@
                     </div>
                   </div>
                 </div>
-              `).join('')}
+              `;
+              }).join('')}
             </div>
           `}
         </div>
@@ -1903,18 +2106,12 @@
 
     function renderBoardDetailView() {
       const board = appData.boards.find(b => b.id === uiState.selectedBoardId);
-      if (!board) {
-        return `
-          <div class="max-w-xl mx-auto px-4 py-12 text-center space-y-3">
-            <p class="font-bold text-slate-700">Tablero no encontrado.</p>
-            <button type="button" data-nav="home" class="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-bold">← Volver al Menú</button>
-          </div>
-        `;
-      }
-
+      const boardTypeMeta = getBoardTypeMeta(board.boardType);
+      const isPrincipalBoard = boardTypeMeta.isPrincipal;
+      const isPowerFactorBoard = boardTypeMeta.value === 'factor_potencia';
       const tabs = [
         { id: 'esquema', label: 'Esquema' },
-        { id: 'cargas', label: `Cargas (${board.loads.length})` },
+        { id: 'cargas', label: isPrincipalBoard ? `Tableros Seccionales (${board.loads.length})` : (isPowerFactorBoard ? `Pasos de Batería (${board.loads.length})` : `Cargas (${board.loads.length})`) },
         ...(board.hasTerminals ? [{ id: 'borneras', label: `Borneras (${(board.terminals || []).length})` }] : []),
         { id: 'mediciones', label: `Mediciones (${(board.measurements || []).length})` },
         { id: 'qr', label: 'Etiqueta QR' }
@@ -1926,19 +2123,40 @@
           <div class="space-y-4">
             <div class="bg-slate-900 text-white rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <p class="text-[11px] uppercase tracking-wider text-amber-300 font-bold">Acometida / Alimentación General</p>
+                <p class="text-[11px] uppercase tracking-wider text-amber-300 font-bold">${isPrincipalBoard ? 'Acometida General · Distribución a Seccionales' : (isPowerFactorBoard ? 'Batería Automática de Capacitores' : 'Acometida / Alimentación General')}</p>
                 <p class="text-sm font-extrabold mt-0.5">${escapeHtml(board.fedFrom || 'Acometida Principal')} → ${escapeHtml(board.id)}</p>
                 <p class="text-xs text-slate-300">Tensión: ${escapeHtml(board.voltage)} · Interruptor: ${escapeHtml(board.mainBreaker || 'No especificado')}</p>
               </div>
               <button type="button" data-add-load="${escapeHtml(board.id)}" class="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold shrink-0">
-                + Agregar Carga
+                ${isPrincipalBoard ? '+ Agregar Tablero Seccional' : (isPowerFactorBoard ? '+ Agregar Paso de Batería' : '+ Agregar Carga')}
               </button>
             </div>
 
+            ${(isPowerFactorBoard && board.pfConfig) ? `
+              <div class="bg-indigo-50 border border-indigo-200 rounded-2xl p-4 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                <div>
+                  <p class="text-[11px] font-bold text-indigo-700">Potencia Reactiva Total</p>
+                  <p class="text-base font-extrabold font-mono-tech text-indigo-950">${escapeHtml(board.pfConfig.totalKvar || 'No cargada')}</p>
+                </div>
+                <div>
+                  <p class="text-[11px] font-bold text-indigo-700">Controlador</p>
+                  <p class="text-sm font-extrabold text-indigo-950">${escapeHtml(board.pfConfig.controller || 'No cargado')}</p>
+                </div>
+                <div>
+                  <p class="text-[11px] font-bold text-indigo-700">Pasos Configurados</p>
+                  <p class="text-base font-extrabold font-mono-tech text-indigo-950">${escapeHtml(board.pfConfig.stepsCount || board.loads.length || '-')}</p>
+                </div>
+                <div>
+                  <p class="text-[11px] font-bold text-indigo-700">Cos φ Objetivo</p>
+                  <p class="text-base font-extrabold font-mono-tech text-indigo-950">${escapeHtml(board.pfConfig.targetCos || '-')}</p>
+                </div>
+              </div>
+            ` : ''}
+
             ${board.loads.length === 0 ? `
               <div class="bg-white rounded-2xl border border-dashed border-slate-300 p-8 text-center space-y-2">
-                <p class="text-sm font-bold text-slate-700">Este tablero todavía no tiene circuitos o motores cargados.</p>
-                <button type="button" data-add-load="${escapeHtml(board.id)}" class="px-4 py-2 rounded-xl bg-amber-400 text-slate-950 text-xs font-extrabold">+ Cargar Primer Circuito</button>
+                <p class="text-sm font-bold text-slate-700">${isPrincipalBoard ? 'Este tablero principal todavía no tiene tableros seccionales vinculados aguas abajo.' : (isPowerFactorBoard ? 'Esta batería todavía no tiene pasos de capacitores cargados.' : 'Este tablero todavía no tiene circuitos o motores cargados.')}</p>
+                <button type="button" data-add-load="${escapeHtml(board.id)}" class="px-4 py-2 rounded-xl bg-amber-400 text-slate-950 text-xs font-extrabold">${isPrincipalBoard ? '+ Cargar Primer Seccional' : (isPowerFactorBoard ? '+ Cargar Primer Paso' : '+ Cargar Primer Circuito')}</button>
               </div>
             ` : `
               <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -1952,6 +2170,53 @@
                       <p class="text-sm font-extrabold text-slate-900">${escapeHtml(l.name)}</p>
                       <p class="text-xs text-slate-500">${escapeHtml(l.type)} ${l.power ? `· ${escapeHtml(l.power)}` : ''}</p>
                     </div>
+                    ${l.linkedBoardId ? `
+                      <div>
+                        <button type="button" data-open-board="${escapeHtml(l.linkedBoardId)}" class="px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-950 text-[11px] font-extrabold">
+                          🏢 Abrir Tablero ${escapeHtml(l.linkedBoardId)} →
+                        </button>
+                      </div>
+                    ` : ''}
+                    <div class="text-[11px] text-slate-600 pt-1 border-t border-slate-100 flex justify-between">
+                      <span>${isPowerFactorBoard ? 'Contactor/Prot:' : 'Prot:'} <strong>${escapeHtml(l.protection || '-')}</strong></span>
+                      <span>Cable: <strong>${escapeHtml(l.cable || '-')}</strong></span>
+                    </div>
+                  </div>
+                `).join('')}
+              </div>
+            `}
+          </div>
+        `;
+      } else if (uiState.boardTab === 'cargas') {
+        tabBody = `
+          <div class="space-y-3">
+            <div class="flex justify-between items-center">
+              <h3 class="text-sm font-extrabold text-slate-800">${isPrincipalBoard ? 'Tableros Seccionales Alimentados Aguas Abajo' : (isPowerFactorBoard ? 'Detalle de Pasos de la Batería de Capacitores' : 'Listado Completo de Cargas')}</h3>
+              <button type="button" data-add-load="${escapeHtml(board.id)}" class="px-3.5 py-2 rounded-xl bg-amber-400 text-slate-950 text-xs font-extrabold">${isPrincipalBoard ? '+ Agregar Seccional' : (isPowerFactorBoard ? '+ Agregar Paso' : '+ Agregar Carga')}</button>
+            </div>
+            ${board.loads.length === 0 ? `<p class="text-xs text-slate-500 bg-white p-6 rounded-2xl border border-slate-200 text-center">${isPrincipalBoard ? 'Sin tableros seccionales registrados.' : (isPowerFactorBoard ? 'Sin pasos de batería registrados.' : 'Sin cargas registradas.')}</p>` : `
+              <div class="space-y-2">
+                ${board.loads.map(l => `
+                  <div class="bg-white rounded-xl border border-slate-200 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div class="space-y-0.5">
+                      <div class="flex flex-wrap items-center gap-2">
+                        <span class="font-mono-tech text-xs font-bold px-2 py-0.5 rounded bg-slate-900 text-white">${escapeHtml(l.code)}</span>
+                        <span class="text-sm font-bold text-slate-900">${escapeHtml(l.name)}</span>
+                        ${l.linkedBoardId ? `<button type="button" data-open-board="${escapeHtml(l.linkedBoardId)}" class="px-2 py-0.5 rounded bg-amber-100 text-amber-950 text-[11px] font-extrabold">Abrir ${escapeHtml(l.linkedBoardId)} →</button>` : ''}
+                      </div>
+                      <p class="text-xs text-slate-500">${escapeHtml(l.type)} · ${isPowerFactorBoard ? 'Pot. Paso:' : 'Potencia/In:'} ${escapeHtml(l.power || '-')} · ${isPowerFactorBoard ? 'Contactor/Prot:' : 'Prot:'} ${escapeHtml(l.protection || '-')} · Cable: ${escapeHtml(l.cable || '-')}</p>
+                    </div>
+                    <div>
+                      <p class="text-sm font-extrabold text-slate-900">${escapeHtml(l.name)}</p>
+                      <p class="text-xs text-slate-500">${escapeHtml(l.type)} ${l.power ? `· ${escapeHtml(l.power)}` : ''}</p>
+                    </div>
+                    ${l.linkedBoardId ? `
+                      <div>
+                        <button type="button" data-open-board="${escapeHtml(l.linkedBoardId)}" class="px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-950 text-[11px] font-extrabold">
+                          🏢 Abrir Tablero ${escapeHtml(l.linkedBoardId)} →
+                        </button>
+                      </div>
+                    ` : ''}
                     <div class="text-[11px] text-slate-600 pt-1 border-t border-slate-100 flex justify-between">
                       <span>Prot: <strong>${escapeHtml(l.protection || '-')}</strong></span>
                       <span>Cable: <strong>${escapeHtml(l.cable || '-')}</strong></span>
@@ -1966,19 +2231,20 @@
         tabBody = `
           <div class="space-y-3">
             <div class="flex justify-between items-center">
-              <h3 class="text-sm font-extrabold text-slate-800">Listado Completo de Cargas</h3>
-              <button type="button" data-add-load="${escapeHtml(board.id)}" class="px-3.5 py-2 rounded-xl bg-amber-400 text-slate-950 text-xs font-extrabold">+ Agregar Carga</button>
+              <h3 class="text-sm font-extrabold text-slate-800">${isPrincipalBoard ? 'Tableros Seccionales Alimentados Aguas Abajo' : 'Listado Completo de Cargas'}</h3>
+              <button type="button" data-add-load="${escapeHtml(board.id)}" class="px-3.5 py-2 rounded-xl bg-amber-400 text-slate-950 text-xs font-extrabold">${isPrincipalBoard ? '+ Agregar Seccional' : '+ Agregar Carga'}</button>
             </div>
-            ${board.loads.length === 0 ? `<p class="text-xs text-slate-500 bg-white p-6 rounded-2xl border border-slate-200 text-center">Sin cargas registradas.</p>` : `
+            ${board.loads.length === 0 ? `<p class="text-xs text-slate-500 bg-white p-6 rounded-2xl border border-slate-200 text-center">${isPrincipalBoard ? 'Sin tableros seccionales registrados.' : 'Sin cargas registradas.'}</p>` : `
               <div class="space-y-2">
                 ${board.loads.map(l => `
                   <div class="bg-white rounded-xl border border-slate-200 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div class="space-y-0.5">
-                      <div class="flex items-center gap-2">
+                      <div class="flex flex-wrap items-center gap-2">
                         <span class="font-mono-tech text-xs font-bold px-2 py-0.5 rounded bg-slate-900 text-white">${escapeHtml(l.code)}</span>
                         <span class="text-sm font-bold text-slate-900">${escapeHtml(l.name)}</span>
+                        ${l.linkedBoardId ? `<button type="button" data-open-board="${escapeHtml(l.linkedBoardId)}" class="px-2 py-0.5 rounded bg-amber-100 text-amber-950 text-[11px] font-extrabold">Abrir ${escapeHtml(l.linkedBoardId)} →</button>` : ''}
                       </div>
-                      <p class="text-xs text-slate-500">${escapeHtml(l.type)} · Potencia: ${escapeHtml(l.power || '-')} · Prot: ${escapeHtml(l.protection || '-')} · Cable: ${escapeHtml(l.cable || '-')}</p>
+                      <p class="text-xs text-slate-500">${escapeHtml(l.type)} · Potencia/In: ${escapeHtml(l.power || '-')} · Prot: ${escapeHtml(l.protection || '-')} · Cable: ${escapeHtml(l.cable || '-')}</p>
                     </div>
                     <div class="flex items-center gap-2 self-end sm:self-center">
                       ${isSupervisor() ? `
@@ -2099,6 +2365,7 @@
             <div class="space-y-1.5 flex-1 min-w-0">
               <div class="flex flex-wrap items-center gap-2">
                 <span class="px-2.5 py-1 rounded-lg bg-slate-900 text-amber-300 font-mono-tech text-sm font-extrabold">${escapeHtml(board.id)}</span>
+                <span class="px-2.5 py-1 rounded-lg ${isPrincipalBoard ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-800'} text-xs font-extrabold">${isPrincipalBoard ? '🏢' : '⚡'} ${escapeHtml(boardTypeMeta.label)}</span>
                 <span class="px-2.5 py-1 rounded-lg bg-amber-100 text-amber-900 text-xs font-bold">📍 ${escapeHtml(board.sector)}</span>
               </div>
               <h1 class="text-lg sm:text-2xl font-extrabold text-slate-900">${escapeHtml(board.name)}</h1>
@@ -2127,6 +2394,29 @@
 
     function renderMapView() {
       const boardsWithPos = appData.boards.filter(b => b.mapPos && (uiState.mapSectorFilter === 'TODOS' || b.sector === uiState.mapSectorFilter));
+      const placedById = new Map(boardsWithPos.map(b => [b.id, b]));
+      const connectionLines = [];
+
+      if (uiState.mapShowConnections) {
+        appData.boards.forEach(principal => {
+          if (!isPrincipalBoardType(principal.boardType) || !principal.mapPos || !Array.isArray(principal.loads)) return;
+          principal.loads.forEach(load => {
+            if (!load.linkedBoardId) return;
+            const target = appData.boards.find(x => x.id === load.linkedBoardId);
+            if (!target || !target.mapPos) return;
+            // Mostrar la línea si al menos uno de los dos extremos coincide con el filtro de sector activo
+            if (!placedById.has(principal.id) && !placedById.has(target.id)) return;
+            connectionLines.push({
+              from: principal,
+              to: target,
+              code: load.code || '',
+              midX: Number(((principal.mapPos.x + target.mapPos.x) / 2).toFixed(2)),
+              midY: Number(((principal.mapPos.y + target.mapPos.y) / 2).toFixed(2))
+            });
+          });
+        });
+      }
+
       const placingBoard = uiState.placingBoardId ? appData.boards.find(b => b.id === uiState.placingBoardId) : null;
 
       return `
@@ -2143,6 +2433,9 @@
             </div>
 
             <div class="flex flex-wrap items-center gap-2">
+              <button type="button" id="btnToggleMapLines" class="px-3 py-2 rounded-xl border text-xs font-extrabold transition ${uiState.mapShowConnections ? 'bg-amber-100 border-amber-400 text-amber-950' : 'bg-white border-slate-300 text-slate-600'}">
+                🔗 Líneas: ${uiState.mapShowConnections ? 'ON' : 'OFF'}
+              </button>
               ${isSupervisor() ? `
                 <label class="cursor-pointer px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold shadow-2xs">
                   🖼️ Cargar Plano (JPG/PNG)
@@ -2165,11 +2458,14 @@
                 <div class="flex gap-2">
                   <select id="selectPlacingBoard" class="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-white">
                     <option value="">-- Modo solo lectura (tocar pin abre ficha) --</option>
-                    ${appData.boards.map(b => `
+                    ${appData.boards.map(b => {
+                      const tMeta = getBoardTypeMeta(b.boardType);
+                      return `
                       <option value="${escapeHtml(b.id)}" ${uiState.placingBoardId === b.id ? 'selected' : ''}>
-                        ${escapeHtml(b.id)} · ${escapeHtml(b.name)} (${escapeHtml(b.sector)}) ${b.mapPos ? '✓' : ''}
+                        ${tMeta.isPrincipal ? '🏢' : '⚡'} ${escapeHtml(b.id)} · ${escapeHtml(b.name)} [${escapeHtml(tMeta.shortLabel)} · ${escapeHtml(b.sector)}] ${b.mapPos ? '✓' : ''}
                       </option>
-                    `).join('')}
+                    `;
+                    }).join('')}
                   </select>
                   ${placingBoard && placingBoard.mapPos ? `
                     <button type="button" id="btnClearBoardPin" class="px-3 py-2 rounded-xl bg-red-50 text-red-600 text-xs font-bold whitespace-nowrap">Quitar pin</button>
@@ -2181,7 +2477,7 @@
             <div>
               <label class="block text-[11px] font-bold text-slate-600 mb-1">${isSupervisor() ? '2. Filtrar pines visibles por sector de CASS:' : 'Filtrar tableros visibles por sector de CASS (tocá un pin para ver el tablero):'}</label>
               <select id="selectMapSectorFilter" class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-semibold bg-white">
-                <option value="TODOS">Mostrar todos los sectores (${appData.boards.filter(b => b.mapPos).length} ubicados)</option>
+                <option value="TODOS">Mostrar todos los sectores (${appData.boards.filter(b => b.mapPos).length} ubicados · ${connectionLines.length} enlaces)</option>
                 ${CASS_SECTORS.map(sec => `<option value="${escapeHtml(sec)}" ${uiState.mapSectorFilter === sec ? 'selected' : ''}>${escapeHtml(sec)}</option>`).join('')}
               </select>
             </div>
@@ -2207,19 +2503,62 @@
             ` : `
               <div id="mapCanvasWrapper" style="width: ${uiState.mapZoom * 100}%; min-width: 100%;" class="relative select-none ${placingBoard ? 'cursor-crosshair' : 'cursor-pointer'}">
                 <img id="plantMapImg" src="${plantMapDataUrl}" alt="Plano Eléctrico CASS" class="w-full h-auto block" />
-                ${boardsWithPos.map(b => `
-                  <button type="button" data-pin-board="${escapeHtml(b.id)}"
-                    style="left: ${b.mapPos.x}%; top: ${b.mapPos.y}%;"
-                    title="${escapeHtml(b.id)} · ${escapeHtml(b.name)} (${escapeHtml(b.sector)})"
-                    class="absolute -translate-x-1/2 -translate-y-full group z-10 ${uiState.placingBoardId === b.id ? 'map-pin-active' : ''}">
-                    <span class="px-2 py-1 rounded-lg bg-slate-900 group-hover:bg-amber-400 text-amber-300 group-hover:text-slate-950 font-mono-tech text-[11px] font-extrabold shadow-lg border border-white whitespace-nowrap block">
-                      ⚡ ${escapeHtml(b.id)}
+
+                <!-- Capa SVG de líneas de alimentación Principal -> Seccionales -->
+                ${connectionLines.length > 0 ? `
+                  <svg viewBox="0 0 100 100" preserveAspectRatio="none" class="absolute inset-0 w-full h-full pointer-events-none z-[5]">
+                    <defs>
+                      <marker id="cassFeedArrow" markerWidth="6" markerHeight="6" refX="4.8" refY="3" orient="auto" markerUnits="strokeWidth">
+                        <path d="M 0 0.6 L 5.2 3 L 0 5.4 z" fill="#f59e0b" />
+                      </marker>
+                    </defs>
+                    ${connectionLines.map(conn => `
+                      <g>
+                        <!-- Contorno oscuro para alto contraste sobre plano blanco o gris -->
+                        <line x1="${conn.from.mapPos.x}" y1="${conn.from.mapPos.y}" x2="${conn.to.mapPos.x}" y2="${conn.to.mapPos.y}"
+                          stroke="#0f172a" stroke-width="0.7" stroke-linecap="round" opacity="0.85" vector-effect="non-scaling-stroke" />
+                        <!-- Línea principal ámbar con flecha hacia el tablero seccional -->
+                        <line x1="${conn.from.mapPos.x}" y1="${conn.from.mapPos.y}" x2="${conn.to.mapPos.x}" y2="${conn.to.mapPos.y}"
+                          stroke="#f59e0b" stroke-width="0.42" stroke-dasharray="1.4 0.8" stroke-linecap="round"
+                          marker-end="url(#cassFeedArrow)" vector-effect="non-scaling-stroke" />
+                      </g>
+                    `).join('')}
+                  </svg>
+                  ${connectionLines.map(conn => conn.code ? `
+                    <span style="left: ${conn.midX}%; top: ${conn.midY}%;"
+                      class="absolute -translate-x-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded bg-slate-900/90 text-amber-300 border border-amber-400/70 font-mono-tech text-[9px] font-extrabold pointer-events-none z-[6] shadow-xs whitespace-nowrap">
+                      ${escapeHtml(conn.code)}
                     </span>
-                    <span class="w-2.5 h-2.5 bg-amber-400 border-2 border-slate-900 rounded-full block mx-auto -mt-1"></span>
-                  </button>
-                `).join('')}
+                  ` : '').join('')}
+                ` : ''}
+
+                <!-- Pines de Tableros Principales y Seccionales -->
+                ${boardsWithPos.map(b => {
+                  const tMeta = getBoardTypeMeta(b.boardType);
+                  const isMain = tMeta.isPrincipal;
+                  return `
+                    <button type="button" data-pin-board="${escapeHtml(b.id)}"
+                      style="left: ${b.mapPos.x}%; top: ${b.mapPos.y}%;"
+                      title="${escapeHtml(tMeta.label)} · ${escapeHtml(b.id)} · ${escapeHtml(b.name)} (${escapeHtml(b.sector)})"
+                      class="absolute -translate-x-1/2 -translate-y-full group z-10 ${uiState.placingBoardId === b.id ? 'map-pin-active' : ''}">
+                      <span class="px-2 py-1 rounded-lg ${isMain
+                        ? 'bg-amber-400 group-hover:bg-slate-900 text-slate-950 group-hover:text-amber-300 border-2 border-slate-950 ring-2 ring-amber-300/60'
+                        : 'bg-slate-900 group-hover:bg-amber-400 text-amber-300 group-hover:text-slate-950 border border-white'} font-mono-tech text-[11px] font-extrabold shadow-lg whitespace-nowrap block">
+                        ${isMain ? '🏢' : '⚡'} ${escapeHtml(b.id)}
+                      </span>
+                      <span class="w-2.5 h-2.5 ${isMain ? 'bg-slate-950 border-2 border-amber-400' : 'bg-amber-400 border-2 border-slate-900'} rounded-full block mx-auto -mt-1"></span>
+                    </button>
+                  `;
+                }).join('')}
               </div>
             `}
+          </div>
+
+          <!-- Leyenda visual del mapa -->
+          <div class="flex flex-wrap items-center gap-4 text-[11px] text-slate-600 px-1">
+            <span class="inline-flex items-center gap-1.5 font-bold"><span class="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 border border-slate-950 font-mono-tech text-[10px]">🏢 TGBT</span> Tablero General/Principal de Baja Tensión</span>
+            <span class="inline-flex items-center gap-1.5 font-bold"><span class="px-1.5 py-0.5 rounded bg-slate-900 text-amber-300 font-mono-tech text-[10px]">⚡ SECC</span> Tablero Seccional (CCM, Distribución, Fuerza, Alumbrado, FP)</span>
+            <span class="inline-flex items-center gap-1.5 font-bold"><span class="inline-block w-6 border-t-2 border-dashed border-amber-500"></span> Alimentación TGBT → Seccional (${connectionLines.length} activa/s)</span>
           </div>
         </div>
       `;
@@ -2582,10 +2921,18 @@
             const compressed = await compressImageFile(file, 2000, 0.84);
             await persistPlantMapPermanent(compressed, `Plano oficial: ${file.name}`);
             renderApp();
-            showToast('Plano guardado de forma permanente en el dispositivo.');
-          } catch (e) {
-            showToast('No se pudo cargar la imagen del plano.');
+            showToast('Plano de planta guardado de forma permanente.');
+          } catch (err) {
+            showToast('No se pudo procesar la imagen del plano.');
           }
+        });
+      }
+
+      const toggleLinesBtn = document.getElementById('btnToggleMapLines');
+      if (toggleLinesBtn) {
+        toggleLinesBtn.addEventListener('click', () => {
+          uiState.mapShowConnections = !uiState.mapShowConnections;
+          renderApp();
         });
       }
 
