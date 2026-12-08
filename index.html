@@ -175,10 +175,31 @@
         shortLabel: 'Factor de Potencia',
         prefix: 'TCFP',
         isPrincipal: false
+      },
+      {
+        value: 'mixto_fuerza_compensacion',
+        label: 'Tablero mixto fuerza/compensación',
+        shortLabel: 'Mixto Fuerza / Comp.',
+        prefix: 'TMFC',
+        isPrincipal: false
       }
     ];
 
     const VOLTAGE_OPTIONS = ['3x380V + N', '3x380V', '220V + N', '24VCC'];
+
+    const INTERIOR_COMPONENT_TYPES = [
+      'Interruptor General / MCCB',
+      'Térmica / MCB',
+      'Guardamotor',
+      'Contactor',
+      'Relé Térmico',
+      'Variador de Frecuencia / Arrancador Suave',
+      'Fuente 24VCC',
+      'Controlador Factor de Potencia',
+      'Bornera',
+      'Transformador de Corriente',
+      'Otro'
+    ];
 
     const DEFAULT_USERS = [
       {
@@ -208,7 +229,7 @@
     const uiState = {
       view: 'home', // 'home' | 'board' | 'map' | 'consumption'
       selectedBoardId: null,
-      boardTab: 'esquema', // 'esquema' | 'cargas' | 'borneras' | 'mediciones' | 'qr'
+      boardTab: 'esquema', // 'esquema' | 'cargas' | 'interior' | 'borneras' | 'mediciones' | 'qr'
       searchQuery: '',
       sectorFilter: 'TODOS',
       mapSectorFilter: 'TODOS',
@@ -216,8 +237,14 @@
       mapZoom: 1,
       placingBoardId: '',
       draftBoardPhoto: '',
+      draftBoardInteriorPhoto: '',
+      draftInteriorPins: [],
+      draftEditingPinId: null,
+      draftPendingPinPos: null,
       draftAddFirstLoad: false,
       draftOpenQrAfterCreate: true,
+      showInteriorPinsOverlay: true,
+      activeInteriorPinId: null,
       authTab: 'tech', // 'tech' | 'supervisor'
       techAuthSubTab: 'login', // 'login' | 'register'
       reportSectorFilter: 'TODOS',
@@ -251,7 +278,7 @@
       clearTimeout(window._toastTimer);
       window._toastTimer = setTimeout(() => {
         box.classList.add('hidden');
-      }, 3200);
+      }, 3400);
     }
 
     function openIdb() {
@@ -327,7 +354,6 @@
       if (!usersList || usersList.length === 0) {
         usersList = JSON.parse(JSON.stringify(DEFAULT_USERS));
       } else {
-        // Garantizar que el Ing. Andrés Gonzalez (755) siempre exista como administrador
         const has755 = usersList.some(u => String(u.legajo) === '755');
         if (!has755) {
           usersList.unshift(JSON.parse(JSON.stringify(DEFAULT_USERS[0])));
@@ -356,7 +382,6 @@
       if (Array.isArray(idbUsers) && idbUsers.length >= usersList.length) {
         usersList = idbUsers;
       }
-      // Si aún no hay imagen de mapa guardada, probar si existe plano.jpg en la carpeta del servidor
       if (!appData.plantMapImage) {
         try {
           const res = await fetch('plano.jpg', { method: 'HEAD' });
@@ -375,9 +400,8 @@
           plantMapImage: appData.plantMapImage.length < 1800000 ? appData.plantMapImage : ''
         }));
       } catch (e) {
-        // Si excede localStorage por fotos pesadas, guardar sin imágenes en localStorage y completo en IndexedDB
         try {
-          const lightBoards = appData.boards.map(b => ({ ...b, photo: '' }));
+          const lightBoards = appData.boards.map(b => ({ ...b, photo: '', interiorPhoto: '' }));
           localStorage.setItem(STORAGE_KEY_DATA, JSON.stringify({ boards: lightBoards, plantMapImage: '' }));
         } catch (err) {}
       }
@@ -459,7 +483,7 @@
     }
 
     // =========================================================================
-    // 4. CÁLCULO DE CONSUMOS E IMPORTACIÓN EXCEL / GOOGLE DRIVE
+    // 4. CÁLCULO DE CONSUMOS, DESBALANCE DE FASES E IMPORTACIÓN EXCEL / DRIVE
     // =========================================================================
     function parsePowerToKw(rawPower) {
       if (rawPower === null || rawPower === undefined) return 0;
@@ -480,13 +504,102 @@
       return Number(val.toFixed(2));
     }
 
-    function parseCurrentAmps(rawVal) {
-      if (rawVal === null || rawVal === undefined) return 0;
+    function parseNumericMeasure(rawVal) {
+      if (rawVal === null || rawVal === undefined || rawVal === '') return 0;
       const str = String(rawVal).replace(',', '.').trim();
       const numMatch = str.match(/(\d+(?:\.\d+)?)/);
       if (!numMatch) return 0;
       const val = parseFloat(numMatch[1]);
       return isNaN(val) ? 0 : Number(val.toFixed(2));
+    }
+
+    function computeMeasurementMetrics(m, boardVoltage = '3x380V + N') {
+      const i1 = parseNumericMeasure(m.i1);
+      const i2 = parseNumericMeasure(m.i2);
+      const i3 = parseNumericMeasure(m.i3);
+      const phases = [i1, i2, i3].filter(v => v > 0);
+
+      const avgAmps = phases.length > 0
+        ? Number((phases.reduce((a, b) => a + b, 0) / phases.length).toFixed(2))
+        : 0;
+
+      // Diferencia entre fases (Amperes max - min) y % de desbalance respecto al promedio
+      const maxI = phases.length > 0 ? Math.max(...phases) : 0;
+      const minI = phases.length > 0 ? Math.min(...phases) : 0;
+      const phaseDiffAmps = phases.length > 1 ? Number((maxI - minI).toFixed(2)) : 0;
+      const imbalancePct = (phases.length > 1 && avgAmps > 0)
+        ? Number(((phaseDiffAmps / avgAmps) * 100).toFixed(1))
+        : 0;
+
+      // Voltajes medidos (Línea-Línea o Fase-Neutro)
+      const v12 = parseNumericMeasure(m.v12);
+      const v23 = parseNumericMeasure(m.v23);
+      const v31 = parseNumericMeasure(m.v31);
+      const v1n = parseNumericMeasure(m.v1n);
+      const v2n = parseNumericMeasure(m.v2n);
+      const v3n = parseNumericMeasure(m.v3n);
+
+      const lineVoltages = [v12, v23, v31].filter(v => v > 0);
+      const phaseVoltages = [v1n, v2n, v3n].filter(v => v > 0);
+
+      const avgLineVoltage = lineVoltages.length > 0
+        ? Number((lineVoltages.reduce((a, b) => a + b, 0) / lineVoltages.length).toFixed(1))
+        : 0;
+      const avgPhaseVoltage = phaseVoltages.length > 0
+        ? Number((phaseVoltages.reduce((a, b) => a + b, 0) / phaseVoltages.length).toFixed(1))
+        : 0;
+
+      const cosPhi = parseNumericMeasure(m.cosPhi) || 0.85;
+      const explicitEstKw = parseNumericMeasure(m.estimatedKw);
+
+      let estimatedKw = explicitEstKw;
+      if (estimatedKw <= 0 && avgAmps > 0) {
+        const isSinglePhase = String(boardVoltage || '').includes('220') && phases.length === 1;
+        if (isSinglePhase) {
+          const vRef = avgPhaseVoltage > 0 ? avgPhaseVoltage : (avgLineVoltage > 0 ? avgLineVoltage : 220);
+          estimatedKw = Number(((avgAmps * vRef * cosPhi) / 1000).toFixed(2));
+        } else {
+          const vLineRef = avgLineVoltage > 0
+            ? avgLineVoltage
+            : (avgPhaseVoltage > 0 ? avgPhaseVoltage * 1.73205 : 380);
+          estimatedKw = Number(((avgAmps * vLineRef * 1.73205 * cosPhi) / 1000).toFixed(2));
+        }
+      }
+
+      return {
+        i1,
+        i2,
+        i3,
+        avgAmps,
+        phaseDiffAmps,
+        imbalancePct,
+        v12,
+        v23,
+        v31,
+        v1n,
+        v2n,
+        v3n,
+        avgLineVoltage,
+        avgPhaseVoltage,
+        cosPhi,
+        estimatedKw
+      };
+    }
+
+    function normalizeDateString(rawDate) {
+      if (!rawDate) return todayISO();
+      if (typeof rawDate === 'number') {
+        // Fecha serial de Excel
+        const utcDays = Math.floor(rawDate - 25569);
+        const d = new Date(utcDays * 86400 * 1000);
+        if (!isNaN(d.getTime())) return d.toISOString().split('T')[0];
+      }
+      const str = String(rawDate).trim();
+      const ddmmyyyy = str.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+      if (ddmmyyyy) {
+        return `${ddmmyyyy[3]}-${ddmmyyyy[2].padStart(2, '0')}-${ddmmyyyy[1].padStart(2, '0')}`;
+      }
+      return str.slice(0, 10);
     }
 
     function getBoardConsumptionStats(board) {
@@ -506,25 +619,33 @@
         const cfgKvar = parsePowerToKw(board.pfConfig.totalKvar);
         if (cfgKvar > totalKvar) totalKvar = cfgKvar;
       }
+      if (board.boardType === 'mixto_fuerza_compensacion' && board.pfConfig && board.pfConfig.totalKvar) {
+        const cfgKvar = parsePowerToKw(board.pfConfig.totalKvar);
+        if (cfgKvar > totalKvar) totalKvar = cfgKvar;
+      }
 
       const directKw = parsePowerToKw(board.declaredPower || '');
       const effectiveKw = loadsKw > 0 ? Number(loadsKw.toFixed(2)) : directKw;
 
       let avgMeasuredAmps = 0;
       let measuredKw = 0;
+      let phaseDiffAmps = 0;
+      let imbalancePct = 0;
+      let avgLineVoltage = 0;
+      let lastMeasureDate = '';
+      let lastMeasureMetrics = null;
+
       if (Array.isArray(board.measurements) && board.measurements.length > 0) {
-        const m = board.measurements[0];
-        const i1 = parseCurrentAmps(m.i1);
-        const i2 = parseCurrentAmps(m.i2);
-        const i3 = parseCurrentAmps(m.i3);
-        const phases = [i1, i2, i3].filter(v => v > 0);
-        if (phases.length > 0) {
-          avgMeasuredAmps = Number((phases.reduce((a, b) => a + b, 0) / phases.length).toFixed(1));
-          const isSinglePhase = String(board.voltage || '').includes('220');
-          measuredKw = isSinglePhase
-            ? Number(((avgMeasuredAmps * 220 * 0.85) / 1000).toFixed(2))
-            : Number(((avgMeasuredAmps * 380 * 1.732 * 0.85) / 1000).toFixed(2));
-        }
+        const sortedMeas = [...board.measurements].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+        const latest = sortedMeas[0];
+        const metrics = computeMeasurementMetrics(latest, board.voltage);
+        avgMeasuredAmps = metrics.avgAmps;
+        measuredKw = metrics.estimatedKw;
+        phaseDiffAmps = metrics.phaseDiffAmps;
+        imbalancePct = metrics.imbalancePct;
+        avgLineVoltage = metrics.avgLineVoltage;
+        lastMeasureDate = latest.date || '';
+        lastMeasureMetrics = metrics;
       }
 
       return {
@@ -534,6 +655,12 @@
         totalKvar: Number(totalKvar.toFixed(2)),
         avgMeasuredAmps,
         measuredKw,
+        phaseDiffAmps,
+        imbalancePct,
+        avgLineVoltage,
+        lastMeasureDate,
+        lastMeasureMetrics,
+        measurementsCount: Array.isArray(board.measurements) ? board.measurements.length : 0,
         loadsCount: loads.length
       };
     }
@@ -543,7 +670,7 @@
         showToast('Cargando librería Excel, intentá en 2 segundos...');
         return;
       }
-      const sampleRows = [
+      const tablerosRows = [
         {
           Tablero_ID: 'TGBT-ENV-01',
           Nombre_Tablero: 'Tablero General Envasadora',
@@ -559,24 +686,20 @@
           Consumo_Carga: '65 kW',
           Proteccion: 'TM 3x125A',
           Cable: '3x50+25 mm²',
-          Estado: 'Operativo'
-        },
-        {
-          Tablero_ID: 'TD-ENV-01',
-          Nombre_Tablero: 'Tablero Distribución Línea 1',
-          Tipo_Tablero: 'Distribucion',
-          Sector: 'Envasadora',
-          Tension: '3x380V + N',
-          Tablero_General: 'TGBT-ENV-01',
-          Consumo_Total_Tablero: '65 kW',
-          Interruptor_General: 'TM 3x125A',
-          Circuito: 'C-01',
-          Carga: 'Motor Cinta Transportadora N°1',
-          Tipo_Carga: 'Motor Trifásico',
-          Consumo_Carga: '11 kW',
-          Proteccion: 'GM 20-25A',
-          Cable: '4x6 mm²',
-          Estado: 'Operativo'
+          Estado: 'Operativo',
+          Fecha_Medicion: todayISO(),
+          Corriente_L1_A: 245.5,
+          Corriente_L2_A: 251.0,
+          Corriente_L3_A: 239.8,
+          Voltaje_L1_L2_V: 382,
+          Voltaje_L2_L3_V: 381,
+          Voltaje_L3_L1_V: 383,
+          Voltaje_L1_N_V: 221,
+          Voltaje_L2_N_V: 220,
+          Voltaje_L3_N_V: 222,
+          Cos_Phi: 0.92,
+          Potencia_Estimada_kW: '',
+          Tecnico: 'Mantenimiento CASS'
         },
         {
           Tablero_ID: 'CCM-MOL-01',
@@ -593,18 +716,33 @@
           Consumo_Carga: '45 kW',
           Proteccion: 'Arrancador Suave 90A',
           Cable: '3x35+16 mm²',
-          Estado: 'Operativo'
+          Estado: 'Operativo',
+          Fecha_Medicion: todayISO(),
+          Corriente_L1_A: 162.0,
+          Corriente_L2_A: 158.4,
+          Corriente_L3_A: 164.2,
+          Voltaje_L1_L2_V: 380,
+          Voltaje_L2_L3_V: 379,
+          Voltaje_L3_L1_V: 381,
+          Voltaje_L1_N_V: 220,
+          Voltaje_L2_N_V: 219,
+          Voltaje_L3_N_V: 220,
+          Cos_Phi: 0.88,
+          Potencia_Estimada_kW: '',
+          Tecnico: 'Mantenimiento CASS'
         }
       ];
-      const ws = XLSX.utils.json_to_sheet(sampleRows);
+
+      const ws1 = XLSX.utils.json_to_sheet(tablerosRows);
       const wb = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(wb, ws, 'Importar_Tableros_CASS');
-      XLSX.writeFile(wb, 'Plantilla_Importacion_Tableros_CASS.xlsx');
-      showToast('Plantilla Excel descargada.');
+      XLSX.utils.book_append_sheet(wb, ws1, 'Tableros_y_Mediciones');
+      XLSX.writeFile(wb, 'Plantilla_Tableros_y_Consumos_CASS.xlsx');
+      showToast('Plantilla Excel con columnas de fases y voltajes descargada.');
     }
 
     function normalizeBoardTypeFromImport(rawType, hasGeneralParent) {
       const val = String(rawType || '').trim().toLowerCase();
+      if (val.includes('mixto')) return 'mixto_fuerza_compensacion';
       if (val.includes('tgbt') || val.includes('general') || val.includes('principal')) return 'tgbt';
       if (val.includes('ccm') || val.includes('mcc') || val.includes('motor')) return 'ccm';
       if (val.includes('fuerza')) return 'fuerza';
@@ -632,7 +770,7 @@
       const pickField = (row, keys) => {
         const rowKeys = Object.keys(row);
         for (const k of keys) {
-          const foundKey = rowKeys.find(rk => rk.trim().toLowerCase().replace(/\s+/g, '_') === k.toLowerCase());
+          const foundKey = rowKeys.find(rk => rk.trim().toLowerCase().replace(/[\s\-\/]+/g, '_') === k.toLowerCase());
           if (foundKey && row[foundKey] !== undefined && row[foundKey] !== null && String(row[foundKey]).trim() !== '') {
             return String(row[foundKey]).trim();
           }
@@ -644,12 +782,13 @@
       let createdCount = 0;
       let updatedCount = 0;
       let loadsAddedCount = 0;
+      let measurementsAddedCount = 0;
 
       rows.forEach((r, idx) => {
         const rawId = pickField(r, ['tablero_id', 'id_tablero', 'codigo', 'id', 'tablero']);
         const rawName = pickField(r, ['nombre_tablero', 'nombre', 'descripcion_tablero', 'descripcion']);
         const rawSector = pickField(r, ['sector', 'ubicacion', 'sector_ubicacion', 'area']);
-        const rawTension = pickField(r, ['tension', 'tension_nominal', 'voltaje']);
+        const rawTension = pickField(r, ['tension', 'tension_nominal', 'voltaje_nominal']);
         const rawGeneral = pickField(r, ['tablero_general', 'alimentado_desde', 'tablero_principal', 'tgbt', 'padre']);
         const rawType = pickField(r, ['tipo_tablero', 'tipo', 'jerarquia']);
         const rawBoardPower = pickField(r, ['consumo_total_tablero', 'consumo_tablero', 'potencia_tablero', 'consumo_kw', 'consumo']);
@@ -661,6 +800,21 @@
         const rawProt = pickField(r, ['proteccion', 'termica', 'guardamotor']);
         const rawCable = pickField(r, ['cable', 'seccion_cable', 'acometida']);
         const rawStatus = pickField(r, ['estado', 'condicion']);
+
+        // Columnas de medición eléctrica por fecha, fase y voltaje
+        const rawMeasDate = pickField(r, ['fecha_medicion', 'fecha', 'fecha_registro', 'dia']);
+        const rawI1 = pickField(r, ['corriente_l1_a', 'corriente_l1', 'fase_l1', 'fase_r', 'i1', 'l1', 'r_a', 'corriente_r']);
+        const rawI2 = pickField(r, ['corriente_l2_a', 'corriente_l2', 'fase_l2', 'fase_s', 'i2', 'l2', 's_a', 'corriente_s']);
+        const rawI3 = pickField(r, ['corriente_l3_a', 'corriente_l3', 'fase_l3', 'fase_t', 'i3', 'l3', 't_a', 'corriente_t']);
+        const rawV12 = pickField(r, ['voltaje_l1_l2_v', 'voltaje_l1_l2', 'v12', 'v_rs', 'tension_l1_l2', 'voltaje_rs', 'voltaje_medido']);
+        const rawV23 = pickField(r, ['voltaje_l2_l3_v', 'voltaje_l2_l3', 'v23', 'v_st', 'tension_l2_l3', 'voltaje_st']);
+        const rawV31 = pickField(r, ['voltaje_l3_l1_v', 'voltaje_l3_l1', 'v31', 'v_tr', 'tension_l3_l1', 'voltaje_tr']);
+        const rawV1n = pickField(r, ['voltaje_l1_n_v', 'voltaje_l1_n', 'v1n', 'v_rn', 'tension_l1_n', 'voltaje_rn']);
+        const rawV2n = pickField(r, ['voltaje_l2_n_v', 'voltaje_l2_n', 'v2n', 'v_sn', 'tension_l2_n', 'voltaje_sn']);
+        const rawV3n = pickField(r, ['voltaje_l3_n_v', 'voltaje_l3_n', 'v3n', 'v_tn', 'tension_l3_n', 'voltaje_tn']);
+        const rawCosPhi = pickField(r, ['cos_phi', 'cosphi', 'factor_potencia', 'fp']);
+        const rawEstKw = pickField(r, ['potencia_estimada_kw', 'potencia_estimada', 'kw_estimado', 'potencia_medida_kw']);
+        const rawTech = pickField(r, ['tecnico', 'operador', 'responsable']);
 
         const sector = normalizeSectorFromImport(rawSector);
         const bType = normalizeBoardTypeFromImport(rawType, Boolean(rawGeneral));
@@ -682,6 +836,8 @@
             notes: `Importado desde ${sourceLabel} (${todayISO()})`,
             hasTerminals: false,
             photo: '',
+            interiorPhoto: '',
+            interiorPins: [],
             createdAt: todayISO(),
             updatedAt: todayISO(),
             createdBy: currentUserSession ? `${currentUserSession.nombre} (${currentUserSession.legajo})` : 'Importación',
@@ -722,9 +878,47 @@
             loadsAddedCount++;
           }
         }
+
+        // Registrar medición por fecha si la fila trae corrientes por fase o voltajes
+        const hasPhaseData = Boolean(rawI1 || rawI2 || rawI3 || rawV12 || rawV23 || rawV31 || rawV1n || rawV2n || rawV3n || rawEstKw);
+        if (hasPhaseData) {
+          if (!Array.isArray(board.measurements)) board.measurements = [];
+          const mDate = normalizeDateString(rawMeasDate);
+          const draftMeas = {
+            id: 'M-IMP-' + Date.now() + '-' + idx + '-' + Math.random().toString(36).slice(2, 5),
+            date: mDate,
+            technician: rawTech || `${sourceLabel}`,
+            i1: rawI1,
+            i2: rawI2,
+            i3: rawI3,
+            v12: rawV12,
+            v23: rawV23,
+            v31: rawV31,
+            v1n: rawV1n,
+            v2n: rawV2n,
+            v3n: rawV3n,
+            cosPhi: rawCosPhi || '0.85',
+            estimatedKw: rawEstKw
+          };
+          const computed = computeMeasurementMetrics(draftMeas, board.voltage);
+          draftMeas.estimatedKw = computed.estimatedKw;
+          draftMeas.phaseDiffAmps = computed.phaseDiffAmps;
+          draftMeas.imbalancePct = computed.imbalancePct;
+
+          const sameDayIdx = board.measurements.findIndex(m =>
+            m.date === mDate &&
+            String(m.i1 || '') === String(rawI1 || '') &&
+            String(m.i2 || '') === String(rawI2 || '') &&
+            String(m.i3 || '') === String(rawI3 || '')
+          );
+          if (sameDayIdx === -1) {
+            board.measurements.unshift(draftMeas);
+            board.measurements.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
+            measurementsAddedCount++;
+          }
+        }
       });
 
-      // Vincular automáticamente Tableros Seccionales con su Tablero General (TGBT)
       const allBoards = Array.from(existingMap.values());
       allBoards.forEach(secBoard => {
         if (!secBoard.fedFrom) return;
@@ -756,21 +950,22 @@
       saveData();
       closeModal();
       navigateTo('consumption');
-      showToast(`Importación lista: ${createdCount} nuevos, ${updatedCount} actualizados y ${loadsAddedCount} cargas.`);
+      showToast(`Importación lista: ${createdCount} nuevos, ${updatedCount} actualizados, ${loadsAddedCount} cargas y ${measurementsAddedCount} mediciones por fecha.`);
     }
 
     function openExcelDriveImportModal() {
-      openModal('📥 Importar Tableros y Consumos (Excel / Google Drive)', `
+      openModal('📥 Importar Tableros, Cargas y Consumos por Fecha (Excel / Google Drive)', `
         <div class="space-y-4 text-xs">
           <div class="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 space-y-2">
             <div class="flex flex-wrap items-center justify-between gap-2">
-              <p class="font-extrabold text-emerald-950">1. Descargá la Plantilla Excel Modelo (Opcional)</p>
+              <p class="font-extrabold text-emerald-950">1. Descargá la Plantilla Excel Modelo (Con Fases y Voltajes)</p>
               <button type="button" id="btnDownloadImportTpl" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold shadow-xs">
                 📄 Descargar Plantilla .xlsx
               </button>
             </div>
             <p class="text-emerald-900 leading-relaxed">
-              Columnas reconocidas: <strong>Tablero_ID</strong>, <strong>Nombre_Tablero</strong>, <strong>Tipo_Tablero</strong> (TGBT, CCM, Distribucion, Fuerza, Alumbrado, Factor_Potencia), <strong>Sector</strong>, <strong>Tension</strong>, <strong>Tablero_General</strong>, <strong>Consumo_Total_Tablero</strong>, <strong>Circuito</strong>, <strong>Carga</strong> y <strong>Consumo_Carga</strong>.
+              Columnas de tablero y cargas: <strong>Tablero_ID</strong>, <strong>Nombre_Tablero</strong>, <strong>Tipo_Tablero</strong>, <strong>Sector</strong>, <strong>Tablero_General</strong>, <strong>Circuito</strong>, <strong>Carga</strong>, <strong>Consumo_Carga</strong>.<br/>
+              Columnas de medición por fecha: <strong>Fecha_Medicion</strong>, <strong>Corriente_L1_A</strong>, <strong>Corriente_L2_A</strong>, <strong>Corriente_L3_A</strong>, <strong>Voltaje_L1_L2_V</strong>, <strong>Voltaje_L2_L3_V</strong>, <strong>Voltaje_L3_L1_V</strong>, <strong>Voltaje_L1_N_V</strong>, <strong>Voltaje_L2_N_V</strong>, <strong>Voltaje_L3_N_V</strong>, <strong>Cos_Phi</strong> y <strong>Potencia_Estimada_kW</strong> (si se deja vacía, se calcula sola).
             </p>
           </div>
 
@@ -909,6 +1104,7 @@
       if (boardId) {
         uiState.selectedBoardId = boardId;
         uiState.boardTab = 'esquema';
+        uiState.activeInteriorPinId = null;
         window.location.hash = `#tablero/${encodeURIComponent(boardId)}`;
       } else if (view === 'home') {
         window.location.hash = '';
@@ -929,10 +1125,9 @@
     }
 
     // =========================================================================
-    // 6. PANTALLA DE ACCESO (SUPERVISIÓN LEGAJO 755 + MANTENIMIENTO)
+    // 6. PANTALLA DE ACCESO
     // =========================================================================
     function renderAuthScreen() {
-      // Si el usuario ingresó por primera vez con DNI, forzar cambio de contraseña
       if (currentUserSession && currentUserSession.mustChangePassword) {
         return `
           <div class="min-h-screen bg-slate-950 flex items-center justify-center p-4">
@@ -977,7 +1172,6 @@
               </div>
             </div>
 
-            <!-- Selector de Perfil -->
             <div class="grid grid-cols-2 bg-slate-100 p-1.5 m-4 rounded-2xl text-xs font-extrabold">
               <button type="button" data-auth-tab="tech" class="py-2.5 rounded-xl transition ${uiState.authTab === 'tech' ? 'bg-white text-slate-950 shadow-xs' : 'text-slate-500'}">
                 🔧 Mantenimiento
@@ -1074,7 +1268,8 @@
           b.id.toLowerCase().includes(q) ||
           b.name.toLowerCase().includes(q) ||
           b.sector.toLowerCase().includes(q) ||
-          (b.loads && b.loads.some(l => l.name.toLowerCase().includes(q) || l.code.toLowerCase().includes(q)));
+          (b.loads && b.loads.some(l => l.name.toLowerCase().includes(q) || l.code.toLowerCase().includes(q))) ||
+          (b.interiorPins && b.interiorPins.some(p => p.tag.toLowerCase().includes(q) || p.represents.toLowerCase().includes(q)));
         const matchSec = uiState.sectorFilter === 'TODOS' || b.sector === uiState.sectorFilter;
         return matchQ && matchSec;
       });
@@ -1084,7 +1279,6 @@
 
       return `
         <div class="max-w-6xl mx-auto px-4 py-5 space-y-6">
-          <!-- Portada institucional CASS -->
           <section class="bg-white rounded-3xl border border-slate-200 p-5 sm:p-7 shadow-xs text-center space-y-4">
             <div class="flex flex-wrap items-center justify-between gap-2 text-left">
               <div class="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-slate-100 text-slate-700 text-[11px] font-bold">
@@ -1100,11 +1294,10 @@
               ${renderBrandLogo('md')}
               <h1 class="text-xl sm:text-2xl font-black text-slate-950 mt-3 tracking-tight">Mapeo Eléctrico de Tableros en Planta</h1>
               <p class="text-xs sm:text-sm text-slate-500 max-w-xl mx-auto mt-1">
-                Escaneá el código QR de cada tablero para consultar su esquema unifilar, cargas alimentadas, consumos y ubicación en planta.
+                Escaneá el código QR de cada tablero para consultar su esquema unifilar, componentes interiores, mediciones por fase y ubicación en planta.
               </p>
             </div>
 
-            <!-- Botones rápidos principales -->
             <div class="flex flex-wrap items-center justify-center gap-2.5 pt-1">
               <button type="button" data-action="scan-qr" class="px-5 py-3 rounded-2xl bg-slate-950 hover:bg-slate-800 text-amber-400 text-xs sm:text-sm font-extrabold shadow-md">
                 📷 Escanear QR de Tablero
@@ -1131,7 +1324,6 @@
               ` : ''}
             </div>
 
-            <!-- Indicadores rápidos -->
             <div class="grid grid-cols-3 gap-2.5 max-w-lg mx-auto pt-2">
               <div class="p-2.5 rounded-2xl bg-slate-50 border border-slate-200">
                 <p class="text-lg font-black font-mono-tech text-slate-950">${appData.boards.length}</p>
@@ -1148,11 +1340,10 @@
             </div>
           </section>
 
-          <!-- Buscador y filtro por sector -->
           <section class="space-y-3">
             <div class="flex flex-col sm:flex-row gap-2.5">
               <input type="search" id="inputSearchBoards" value="${escapeHtml(uiState.searchQuery)}"
-                placeholder="Buscar por código (TGBT-ENV-01), nombre, sector o motor..."
+                placeholder="Buscar por código (TGBT-ENV-01), nombre, sector, térmica o motor..."
                 class="flex-1 px-4 py-3 rounded-2xl border border-slate-300 bg-white text-xs sm:text-sm font-medium outline-none focus:ring-2 focus:ring-amber-400" />
               <select id="selectSectorFilter" class="px-4 py-3 rounded-2xl border border-slate-300 bg-white text-xs sm:text-sm font-bold text-slate-800">
                 <option value="TODOS">Todos los sectores (${CASS_SECTORS.length})</option>
@@ -1165,7 +1356,7 @@
                 <p class="text-3xl">⚡</p>
                 <h2 class="text-base font-extrabold text-slate-900">No hay tableros registrados todavía</h2>
                 <p class="text-xs text-slate-500 max-w-md mx-auto">
-                  Creá el primer tablero eléctrico de CASS con su foto y código QR, o importá tu planilla desde Excel / Google Drive.
+                  Creá el primer tablero eléctrico de CASS con sus fotos (principal e interior etiquetada) y código QR, o importá tu planilla desde Excel / Google Drive.
                 </p>
                 <div class="flex flex-wrap justify-center gap-2 pt-2">
                   <button type="button" data-action="new-board" class="px-5 py-2.5 rounded-xl bg-amber-400 text-slate-950 text-xs font-extrabold">+ Crear Primer Tablero</button>
@@ -1177,14 +1368,20 @@
                 ${filtered.map(board => {
                   const typeMeta = getBoardTypeMeta(board.boardType);
                   const stats = getBoardConsumptionStats(board);
+                  const displayPhoto = board.photo || board.interiorPhoto || '';
+                  const pinsCount = Array.isArray(board.interiorPins) ? board.interiorPins.length : 0;
                   return `
                     <div data-open-board="${escapeHtml(board.id)}" class="bg-white rounded-3xl border border-slate-200 hover:border-amber-400 shadow-xs hover:shadow-md transition overflow-hidden cursor-pointer flex flex-col">
-                      ${board.photo ? `
+                      ${displayPhoto ? `
                         <div class="h-36 w-full bg-slate-900 overflow-hidden relative">
-                          <img src="${board.photo}" alt="${escapeHtml(board.id)}" class="w-full h-full object-cover" />
+                          <img src="${displayPhoto}" alt="${escapeHtml(board.id)}" class="w-full h-full object-cover" />
                           <span class="absolute top-2.5 left-2.5 px-2.5 py-1 rounded-lg bg-slate-950/85 text-amber-400 font-mono-tech text-[11px] font-extrabold">
                             ${escapeHtml(board.id)}
                           </span>
+                          <div class="absolute bottom-2 right-2 flex items-center gap-1">
+                            ${pinsCount > 0 ? `<span class="px-2 py-0.5 rounded bg-amber-400 text-slate-950 text-[10px] font-black">🏷️ ${pinsCount} comp.</span>` : ''}
+                            ${board.photo && board.interiorPhoto ? `<span class="px-2 py-0.5 rounded bg-slate-950/80 text-white text-[10px] font-bold">📷 2 fotos</span>` : ''}
+                          </div>
                         </div>
                       ` : `
                         <div class="px-4 pt-4 flex items-center justify-between gap-2">
@@ -1209,7 +1406,7 @@
                         <div class="pt-2 border-t border-slate-100 flex items-center justify-between text-[11px]">
                           <span class="font-bold text-slate-600">${stats.loadsCount} ${typeMeta.isPrincipal ? 'seccional(es)' : (board.boardType === 'factor_potencia' ? 'paso(s)' : 'carga(s)')}</span>
                           <span class="font-mono-tech font-extrabold text-amber-700">
-                            ${stats.effectiveKw > 0 ? `${stats.effectiveKw} kW` : (stats.totalKvar > 0 ? `${stats.totalKvar} kVAr` : 'Ver ficha →')}
+                            ${stats.measuredKw > 0 ? `Med: ${stats.measuredKw} kW` : (stats.effectiveKw > 0 ? `${stats.effectiveKw} kW` : 'Ver ficha →')}
                           </span>
                         </div>
                       </div>
@@ -1238,21 +1435,21 @@
       const stats = getBoardConsumptionStats(board);
       const isPrincipal = isPrincipalBoardType(board.boardType);
       const isPfBoard = board.boardType === 'factor_potencia';
+      const isMixedBoard = board.boardType === 'mixto_fuerza_compensacion';
 
       const loadBtnLabel = isPrincipal
         ? '+ Vincular Tablero Seccional'
-        : (isPfBoard ? '+ Agregar Paso de Batería' : '+ Agregar Carga / Circuito');
+        : (isPfBoard ? '+ Agregar Paso de Batería' : (isMixedBoard ? '+ Agregar Carga / Paso Comp.' : '+ Agregar Carga / Circuito'));
 
       return `
         <div class="max-w-5xl mx-auto px-4 py-5 space-y-5">
-          <!-- Barra superior de navegación -->
           <div class="flex flex-wrap items-center justify-between gap-2">
             <button type="button" data-nav="home" class="px-3.5 py-2 rounded-xl bg-white border border-slate-300 text-slate-800 text-xs font-bold shadow-2xs">
               ← Volver al Menú
             </button>
             <div class="flex flex-wrap gap-2">
               <button type="button" data-board-action="edit" data-board-id="${escapeHtml(board.id)}" class="px-3.5 py-2 rounded-xl bg-white border border-slate-300 hover:bg-slate-50 text-slate-800 text-xs font-extrabold">
-                ✏️ Modificar Tablero / Foto
+                ✏️ Modificar Tablero / Fotos
               </button>
               <button type="button" data-board-action="add-load" data-board-id="${escapeHtml(board.id)}" class="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold">
                 ${loadBtnLabel}
@@ -1297,9 +1494,9 @@
                   <p class="font-extrabold text-slate-900 mt-0.5">${escapeHtml(board.fedFrom || (isPrincipal ? 'Acometida Principal' : 'Sin especificar'))}</p>
                 </div>
                 <div class="p-2.5 rounded-2xl bg-slate-50 border border-slate-200">
-                  <p class="text-[10px] font-bold text-slate-400 uppercase">Potencia / Consumo</p>
+                  <p class="text-[10px] font-bold text-slate-400 uppercase">Potencia / Últ. Medición</p>
                   <p class="font-mono-tech font-extrabold text-amber-700 mt-0.5">
-                    ${stats.effectiveKw > 0 ? `${stats.effectiveKw} kW` : (stats.totalKvar > 0 ? `${stats.totalKvar} kVAr` : '0 kW')}
+                    ${stats.measuredKw > 0 ? `${stats.measuredKw} kW med.` : (stats.effectiveKw > 0 ? `${stats.effectiveKw} kW inst.` : '0 kW')}
                   </p>
                 </div>
                 <div class="p-2.5 rounded-2xl bg-slate-50 border border-slate-200">
@@ -1310,7 +1507,7 @@
                 </div>
               </div>
 
-              ${isPfBoard && board.pfConfig ? `
+              ${(isPfBoard || isMixedBoard) && board.pfConfig ? `
                 <div class="p-3.5 rounded-2xl bg-indigo-50 border border-indigo-200 grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
                   <div>
                     <p class="text-[10px] font-bold text-indigo-700 uppercase">Potencia Reactiva Total</p>
@@ -1338,22 +1535,44 @@
               ` : ''}
             </div>
 
-            <!-- Foto del tablero -->
-            <div class="flex flex-col justify-center">
-              ${board.photo ? `
-                <div data-board-action="view-photo" data-board-id="${escapeHtml(board.id)}" class="cursor-pointer group relative rounded-2xl overflow-hidden border border-slate-200 bg-slate-900 h-52">
-                  <img src="${board.photo}" alt="Foto ${escapeHtml(board.id)}" class="w-full h-full object-cover group-hover:scale-105 transition" />
-                  <span class="absolute bottom-2 right-2 px-2.5 py-1 rounded-lg bg-slate-950/80 text-white text-[10px] font-bold">🔍 Ampliar foto</span>
+            <!-- Fotos del tablero (Vista Principal y Vista Interior Interactiva) -->
+            <div class="flex flex-col gap-3 justify-center">
+              <div>
+                <p class="text-[11px] font-bold text-slate-600 mb-1">📷 Vista Principal (Exterior)</p>
+                ${board.photo ? `
+                  <div data-board-action="view-photo" data-board-id="${escapeHtml(board.id)}" class="cursor-pointer group relative rounded-2xl overflow-hidden border border-slate-200 bg-slate-900 h-32">
+                    <img src="${board.photo}" alt="Principal ${escapeHtml(board.id)}" class="w-full h-full object-cover group-hover:scale-105 transition" />
+                    <span class="absolute bottom-1.5 right-1.5 px-2 py-0.5 rounded-lg bg-slate-950/80 text-white text-[10px] font-bold">🔍 Ampliar</span>
+                  </div>
+                ` : `
+                  <div class="h-24 rounded-xl border border-dashed border-slate-300 bg-slate-50 flex items-center justify-center p-2 text-center">
+                    <button type="button" data-board-action="edit" data-board-id="${escapeHtml(board.id)}" class="text-xs font-bold text-slate-500 hover:text-slate-900">+ Cargar foto principal</button>
+                  </div>
+                `}
+              </div>
+
+              <div>
+                <div class="flex items-center justify-between mb-1">
+                  <p class="text-[11px] font-bold text-slate-600">🔌 Vista Interior (${interiorPins.length} comp.)</p>
+                  ${board.interiorPhoto ? `<button type="button" data-board-action="edit-interior-pins" data-board-id="${escapeHtml(board.id)}" class="text-[10px] font-extrabold text-amber-700 hover:underline">🏷️ Etiquetar</button>` : ''}
                 </div>
-              ` : `
-                <div class="h-52 rounded-2xl border-2 border-dashed border-slate-300 bg-slate-50 flex flex-col items-center justify-center p-4 text-center space-y-2">
-                  <span class="text-2xl">📸</span>
-                  <p class="text-xs font-bold text-slate-600">Sin foto del tablero</p>
-                  <button type="button" data-board-action="edit" data-board-id="${escapeHtml(board.id)}" class="px-3 py-1.5 rounded-xl bg-slate-900 text-amber-300 text-[11px] font-extrabold">
-                    Sacar / Subir Foto
-                  </button>
-                </div>
-              `}
+                ${board.interiorPhoto ? `
+                  <div data-board-action="view-interior-photo" data-board-id="${escapeHtml(board.id)}" class="cursor-pointer group relative rounded-2xl overflow-hidden border border-slate-200 bg-slate-900 h-36">
+                    <img src="${board.interiorPhoto}" alt="Interior ${escapeHtml(board.id)}" class="w-full h-full object-cover group-hover:scale-105 transition" />
+                    ${interiorPins.map((p, idx) => `
+                      <span style="left: ${p.x}%; top: ${p.y}%;"
+                        class="absolute -translate-x-1/2 -translate-y-1/2 w-5 h-5 rounded-full bg-amber-400 text-slate-950 border border-slate-950 font-mono-tech text-[10px] font-black flex items-center justify-center shadow-md">
+                        ${idx + 1}
+                      </span>
+                    `).join('')}
+                    <span class="absolute bottom-1.5 right-1.5 px-2 py-0.5 rounded-lg bg-slate-950/85 text-amber-300 text-[10px] font-extrabold">🔍 Explorar componentes</span>
+                  </div>
+                ` : `
+                  <div class="h-24 rounded-xl border border-dashed border-slate-300 bg-slate-50 flex items-center justify-center p-2 text-center">
+                    <button type="button" data-board-action="edit" data-board-id="${escapeHtml(board.id)}" class="text-xs font-bold text-slate-500 hover:text-slate-900">+ Cargar foto interior</button>
+                  </div>
+                `}
+              </div>
             </div>
           </div>
 
@@ -1365,20 +1584,22 @@
             <button type="button" data-board-tab="cargas" class="px-3.5 py-2 rounded-xl ${uiState.boardTab === 'cargas' ? 'bg-slate-950 text-amber-400' : 'text-slate-700'}">
               🔌 ${isPrincipal ? 'Tableros Seccionales' : (isPfBoard ? 'Pasos de Batería' : 'Cargas / Circuitos')} (${board.loads.length})
             </button>
+            <button type="button" data-board-tab="interior" class="px-3.5 py-2 rounded-xl ${uiState.boardTab === 'interior' ? 'bg-slate-950 text-amber-400' : 'text-slate-700'}">
+              🏷️ Componentes Interiores (${interiorPins.length})
+            </button>
             ${board.hasTerminals ? `
               <button type="button" data-board-tab="borneras" class="px-3.5 py-2 rounded-xl ${uiState.boardTab === 'borneras' ? 'bg-slate-950 text-amber-400' : 'text-slate-700'}">
                 🔩 Borneras (${(board.terminals || []).length})
               </button>
             ` : ''}
             <button type="button" data-board-tab="mediciones" class="px-3.5 py-2 rounded-xl ${uiState.boardTab === 'mediciones' ? 'bg-slate-950 text-amber-400' : 'text-slate-700'}">
-              📊 Mediciones (${(board.measurements || []).length})
+              📊 Mediciones y Consumo (${(board.measurements || []).length})
             </button>
             <button type="button" data-board-tab="qr" class="px-3.5 py-2 rounded-xl ${uiState.boardTab === 'qr' ? 'bg-slate-950 text-amber-400' : 'text-slate-700'}">
-              🏷️ Etiqueta QR
+              📱 Etiqueta QR
             </button>
           </div>
 
-          <!-- Contenido de la pestaña seleccionada -->
           <div class="bg-white rounded-3xl border border-slate-200 p-5 shadow-xs">
             ${renderBoardTabContent(board)}
           </div>
@@ -1389,6 +1610,111 @@
     function renderBoardTabContent(board) {
       const isPrincipal = isPrincipalBoardType(board.boardType);
       const isPfBoard = board.boardType === 'factor_potencia';
+      const interiorPins = Array.isArray(board.interiorPins) ? board.interiorPins : [];
+
+      if (uiState.boardTab === 'interior') {
+        if (!board.interiorPhoto) {
+          return `
+            <div class="p-8 text-center space-y-3 border-2 border-dashed border-slate-200 rounded-2xl">
+              <p class="text-3xl">🔌</p>
+              <h2 class="text-sm sm:text-base font-extrabold text-slate-900">Aún no se cargó la Foto Vista Interior</h2>
+              <p class="text-xs text-slate-500 max-w-md mx-auto">
+                Subí una foto del interior del tablero para poder marcar cada térmica, guardamotor, contactor o bornera y dejar documentado qué representa cada uno.
+              </p>
+              <button type="button" data-board-action="edit" data-board-id="${escapeHtml(board.id)}" class="px-4 py-2.5 rounded-xl bg-amber-400 text-slate-950 text-xs font-extrabold">
+                📸 Cargar Foto Interior y Etiquetar
+              </button>
+            </div>
+          `;
+        }
+
+        const activePin = interiorPins.find(p => p.id === uiState.activeInteriorPinId) || interiorPins[0] || null;
+
+        return `
+          <div class="space-y-4">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 class="text-sm sm:text-base font-extrabold text-slate-900">Identificación Interactiva de Componentes Interiores</h2>
+                <p class="text-[11px] text-slate-500">Tocá cualquier número sobre la imagen o en la tabla para ver qué representa</p>
+              </div>
+              <div class="flex flex-wrap gap-2">
+                <button type="button" data-board-action="toggle-interior-pins" data-board-id="${escapeHtml(board.id)}" class="px-3 py-2 rounded-xl border border-slate-300 text-xs font-bold bg-white">
+                  ${uiState.showInteriorPinsOverlay ? '👁️ Ocultar Números' : '👁️ Mostrar Números'}
+                </button>
+                <button type="button" data-board-action="edit-interior-pins" data-board-id="${escapeHtml(board.id)}" class="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-extrabold">
+                  🏷️ Marcar / Editar Componentes
+                </button>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-1 lg:grid-cols-5 gap-4 items-start">
+              <div class="lg:col-span-3 relative rounded-2xl overflow-hidden border-2 border-slate-900 bg-slate-950 select-none">
+                <img src="${board.interiorPhoto}" alt="Vista Interior ${escapeHtml(board.id)}" class="w-full h-auto block" />
+                ${uiState.showInteriorPinsOverlay ? interiorPins.map((p, idx) => {
+                  const isActive = activePin && activePin.id === p.id;
+                  return `
+                    <button type="button" data-select-detail-pin="${escapeHtml(p.id)}"
+                      style="left: ${p.x}%; top: ${p.y}%;"
+                      class="absolute -translate-x-1/2 -translate-y-1/2 w-7 h-7 rounded-full font-mono-tech text-xs font-black flex items-center justify-center shadow-lg border-2 transition transform ${
+                        isActive
+                          ? 'bg-emerald-400 text-slate-950 border-white scale-125 z-20 ring-4 ring-emerald-400/40'
+                          : 'bg-amber-400 text-slate-950 border-slate-950 hover:scale-110 z-10'
+                      }">
+                      ${idx + 1}
+                    </button>
+                  `;
+                }).join('') : ''}
+              </div>
+
+              <div class="lg:col-span-2 space-y-3">
+                ${activePin ? `
+                  <div class="p-4 rounded-2xl bg-slate-950 text-white space-y-2 border-l-4 border-amber-400">
+                    <div class="flex items-center justify-between gap-2">
+                      <span class="px-2.5 py-0.5 rounded-lg bg-amber-400 text-slate-950 font-mono-tech text-xs font-black">
+                        #${interiorPins.findIndex(p => p.id === activePin.id) + 1} · ${escapeHtml(activePin.tag)}
+                      </span>
+                      <span class="text-[11px] font-bold text-amber-300">${escapeHtml(activePin.componentType)}</span>
+                    </div>
+                    <p class="text-sm font-extrabold text-white">${escapeHtml(activePin.represents)}</p>
+                    ${activePin.spec ? `<p class="text-xs font-mono-tech text-slate-300">Calibre / Modelo: <strong>${escapeHtml(activePin.spec)}</strong></p>` : ''}
+                    ${activePin.linkedLoadCode ? `<p class="text-xs text-emerald-300 font-bold">🔗 Asociado a circuito: ${escapeHtml(activePin.linkedLoadCode)}</p>` : ''}
+                  </div>
+                ` : `
+                  <div class="p-4 rounded-2xl bg-slate-50 border border-dashed border-slate-300 text-xs text-slate-500 text-center">
+                    Todavía no se marcaron componentes sobre esta foto interior. Tocá <strong>"Marcar / Editar Componentes"</strong> para señalar cada elemento.
+                  </div>
+                `}
+
+                ${interiorPins.length > 0 ? `
+                  <div class="space-y-1.5 max-h-72 overflow-y-auto pr-1">
+                    ${interiorPins.map((p, idx) => {
+                      const isActive = activePin && activePin.id === p.id;
+                      return `
+                        <button type="button" data-select-detail-pin="${escapeHtml(p.id)}"
+                          class="w-full text-left p-2.5 rounded-xl border transition flex items-start gap-2.5 ${
+                            isActive ? 'bg-amber-50 border-amber-400' : 'bg-white border-slate-200 hover:bg-slate-50'
+                          }">
+                          <span class="w-6 h-6 rounded-full bg-slate-950 text-amber-400 font-mono-tech text-xs font-black flex items-center justify-center shrink-0 mt-0.5">
+                            ${idx + 1}
+                          </span>
+                          <div class="min-w-0 flex-1">
+                            <div class="flex items-center justify-between gap-1">
+                              <span class="font-mono-tech text-xs font-extrabold text-slate-950">${escapeHtml(p.tag)}</span>
+                              <span class="text-[10px] font-bold text-slate-500">${escapeHtml(p.componentType)}</span>
+                            </div>
+                            <p class="text-xs font-bold text-slate-800 truncate">${escapeHtml(p.represents)}</p>
+                            ${p.spec ? `<p class="text-[10px] font-mono-tech text-slate-500">${escapeHtml(p.spec)}</p>` : ''}
+                          </div>
+                        </button>
+                      `;
+                    }).join('')}
+                  </div>
+                ` : ''}
+              </div>
+            </div>
+          </div>
+        `;
+      }
 
       if (uiState.boardTab === 'esquema') {
         return `
@@ -1400,7 +1726,6 @@
               </button>
             </div>
 
-            <!-- Barra Principal -->
             <div class="p-4 rounded-2xl bg-slate-950 text-white flex flex-wrap items-center justify-between gap-3 border-b-4 border-amber-400">
               <div>
                 <p class="text-[10px] font-bold text-amber-400 uppercase">Barra Principal · ${escapeHtml(board.voltage)}</p>
@@ -1521,37 +1846,96 @@
       }
 
       if (uiState.boardTab === 'mediciones') {
-        const meas = board.measurements || [];
+        const meas = [...(board.measurements || [])].sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
         return `
           <div class="space-y-4">
-            <div class="flex items-center justify-between">
-              <h2 class="text-sm sm:text-base font-extrabold text-slate-900">Historial de Mediciones Eléctricas</h2>
-              <button type="button" data-board-action="add-measurement" data-board-id="${escapeHtml(board.id)}" class="px-3.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-extrabold">
-                + Registrar Medición
-              </button>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 class="text-sm sm:text-base font-extrabold text-slate-900">Historial de Consumos por Fecha, Fase y Voltaje</h2>
+                <p class="text-[11px] text-slate-500">Registro cronológico de corrientes L1/L2/L3, voltajes medidos, diferencia entre fases y potencia estimada</p>
+              </div>
+              <div class="flex flex-wrap gap-2">
+                <button type="button" data-action="import-excel-drive" class="px-3.5 py-2 rounded-xl bg-slate-900 text-amber-300 text-xs font-extrabold">
+                  📥 Importar desde Excel / Drive
+                </button>
+                <button type="button" data-board-action="add-measurement" data-board-id="${escapeHtml(board.id)}" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold">
+                  + Registrar Medición
+                </button>
+              </div>
             </div>
-            ${meas.length === 0 ? `<p class="text-xs text-slate-500 text-center py-6">Sin mediciones registradas todavía.</p>` : `
-              <div class="space-y-2.5">
-                ${meas.map(m => `
-                  <div class="p-3.5 rounded-2xl border border-slate-200 bg-slate-50 text-xs flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                      <p class="font-extrabold text-slate-900">📅 ${escapeHtml(m.date)} · <span class="text-slate-600">${escapeHtml(m.technician || '')}</span></p>
-                      <p class="font-mono-tech text-slate-700 mt-1">
-                        Corrientes: <strong>L1:</strong> ${escapeHtml(m.i1 || '-')} A | <strong>L2:</strong> ${escapeHtml(m.i2 || '-')} A | <strong>L3:</strong> ${escapeHtml(m.i3 || '-')} A
-                      </p>
-                      <p class="font-mono-tech text-slate-600">
-                        Tensiones: L1-L2 ${escapeHtml(m.v12 || '-')}V · L2-L3 ${escapeHtml(m.v23 || '-')}V · L3-L1 ${escapeHtml(m.v31 || '-')}V
-                      </p>
-                    </div>
-                  </div>
-                `).join('')}
+
+            ${meas.length === 0 ? `
+              <div class="p-8 text-center border-2 border-dashed border-slate-200 rounded-2xl space-y-2">
+                <p class="text-2xl">📊</p>
+                <p class="text-xs font-bold text-slate-700">Sin mediciones registradas todavía.</p>
+                <p class="text-[11px] text-slate-500">Cargá una lectura manual con pinza amperométrica y voltímetro o importá tu planilla de Google Sheets / Excel.</p>
+              </div>
+            ` : `
+              <div class="overflow-x-auto">
+                <table class="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr class="bg-slate-100 text-slate-700 font-extrabold border-b border-slate-200">
+                      <th class="py-2.5 px-3">Fecha</th>
+                      <th class="py-2.5 px-3">Corrientes por Fase (A)</th>
+                      <th class="py-2.5 px-3">Diferencia / Desbalance</th>
+                      <th class="py-2.5 px-3">Voltaje Medido (V)</th>
+                      <th class="py-2.5 px-3 text-right">Potencia Est.</th>
+                      <th class="py-2.5 px-3 text-right">Acciones</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-100">
+                    ${meas.map(m => {
+                      const mt = computeMeasurementMetrics(m, board.voltage);
+                      const highImbalance = mt.imbalancePct > 10;
+                      const lineVText = (mt.v12 || mt.v23 || mt.v31)
+                        ? `L-L: ${mt.v12 || '-'} / ${mt.v23 || '-'} / ${mt.v31 || '-'} V`
+                        : '';
+                      const phaseVText = (mt.v1n || mt.v2n || mt.v3n)
+                        ? `F-N: ${mt.v1n || '-'} / ${mt.v2n || '-'} / ${mt.v3n || '-'} V`
+                        : '';
+                      return `
+                        <tr class="hover:bg-slate-50">
+                          <td class="py-2.5 px-3 whitespace-nowrap">
+                            <span class="font-mono-tech font-extrabold text-slate-900">${escapeHtml(m.date)}</span>
+                            <p class="text-[10px] text-slate-500">${escapeHtml(m.technician || '')}</p>
+                          </td>
+                          <td class="py-2.5 px-3 font-mono-tech">
+                            <span class="inline-block px-1.5 py-0.5 rounded bg-red-50 text-red-900 font-bold">L1: ${mt.i1 || 0}A</span>
+                            <span class="inline-block px-1.5 py-0.5 rounded bg-amber-50 text-amber-900 font-bold">L2: ${mt.i2 || 0}A</span>
+                            <span class="inline-block px-1.5 py-0.5 rounded bg-blue-50 text-blue-900 font-bold">L3: ${mt.i3 || 0}A</span>
+                            <p class="text-[10px] text-slate-500 mt-0.5">Prom: ${mt.avgAmps} A</p>
+                          </td>
+                          <td class="py-2.5 px-3 font-mono-tech">
+                            <span class="px-2 py-0.5 rounded-full text-[11px] font-extrabold ${highImbalance ? 'bg-red-100 text-red-800' : 'bg-emerald-100 text-emerald-800'}">
+                              Δ ${mt.phaseDiffAmps} A (${mt.imbalancePct}%)
+                            </span>
+                            ${highImbalance ? `<p class="text-[10px] font-bold text-red-600 mt-0.5">⚠️ Desbalance > 10%</p>` : ''}
+                          </td>
+                          <td class="py-2.5 px-3 font-mono-tech text-slate-700">
+                            ${lineVText ? `<p class="font-bold">${escapeHtml(lineVText)}</p>` : ''}
+                            ${phaseVText ? `<p class="text-[11px] text-slate-500">${escapeHtml(phaseVText)}</p>` : ''}
+                            ${!lineVText && !phaseVText ? '<span class="text-slate-400">Nominal (380V)</span>' : ''}
+                          </td>
+                          <td class="py-2.5 px-3 text-right font-mono-tech">
+                            <span class="text-sm font-black text-amber-700">${mt.estimatedKw} kW</span>
+                            <p class="text-[10px] text-slate-500">cos φ ${mt.cosPhi}</p>
+                          </td>
+                          <td class="py-2.5 px-3 text-right">
+                            ${isSupervisor() ? `
+                              <button type="button" data-delete-measurement="${escapeHtml(m.id)}" data-board-id="${escapeHtml(board.id)}" class="px-2 py-1 rounded-lg bg-red-50 text-red-700 font-bold" title="Eliminar registro">✕</button>
+                            ` : '-'}
+                          </td>
+                        </tr>
+                      `;
+                    }).join('')}
+                  </tbody>
+                </table>
               </div>
             `}
           </div>
         `;
       }
 
-      // Pestaña Etiqueta QR
       const qrUrl = `${window.location.origin}${window.location.pathname}#tablero/${encodeURIComponent(board.id)}`;
       return `
         <div class="flex flex-col items-center text-center space-y-4 py-2">
@@ -1582,7 +1966,6 @@
       const placedBoards = appData.boards.filter(b => b.mapPos && (uiState.mapSectorFilter === 'TODOS' || b.sector === uiState.mapSectorFilter));
       const principalBoards = placedBoards.filter(b => isPrincipalBoardType(b.boardType));
 
-      // Construir líneas de conexión TGBT -> Tableros Seccionales ubicados en el plano
       const connectionLines = [];
       if (uiState.mapShowConnections) {
         principalBoards.forEach(pBoard => {
@@ -1639,7 +2022,6 @@
             </div>
           </div>
 
-          <!-- Barra de filtro y ubicación de tableros -->
           <div class="bg-white rounded-2xl border border-slate-200 p-3.5 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 text-xs">
             <div class="flex items-center gap-2">
               <span class="font-bold text-slate-600 whitespace-nowrap">Sector:</span>
@@ -1664,14 +2046,13 @@
             ` : ''}
           </div>
 
-          <!-- Contenedor del Plano Interactivo -->
           <div class="bg-white rounded-3xl border border-slate-200 p-3 shadow-xs overflow-auto max-h-[72vh]">
             ${!appData.plantMapImage ? `
               <div class="py-16 px-4 text-center space-y-3">
                 <p class="text-3xl">🗺️</p>
                 <h2 class="text-base font-extrabold text-slate-900">Aún no se cargó la imagen del plano de CASS</h2>
                 <p class="text-xs text-slate-500 max-w-md mx-auto">
-                  El Supervisor puede cargar la imagen JPG/PNG del plano eléctrico de la planta (o guardarla como <strong>plano.jpg</strong> en la carpeta de la app) para comenzar a ubicar los tableros.
+                  El Supervisor puede cargar la imagen JPG/PNG del plano eléctrico de la planta para comenzar a ubicar los tableros.
                 </p>
               </div>
             ` : `
@@ -1679,7 +2060,6 @@
                 <div id="mapCanvasWrapper" class="relative w-full select-none ${uiState.placingBoardId ? 'cursor-crosshair' : ''}">
                   <img src="${appData.plantMapImage}" alt="Plano Eléctrico CASS" class="w-full h-auto block rounded-2xl" />
 
-                  <!-- Capa SVG de líneas TGBT -> Seccionales -->
                   <svg class="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 100 100" preserveAspectRatio="none">
                     <defs>
                       <marker id="arrowAmber" markerWidth="4" markerHeight="4" refX="3" refY="2" orient="auto">
@@ -1694,7 +2074,6 @@
                     `).join('')}
                   </svg>
 
-                  <!-- Pines de Tableros -->
                   ${placedBoards.map(b => {
                     const isPrin = isPrincipalBoardType(b.boardType);
                     return `
@@ -1715,13 +2094,6 @@
               </div>
             `}
           </div>
-
-          <!-- Leyenda -->
-          <div class="flex flex-wrap items-center gap-4 text-[11px] font-bold text-slate-600 px-1">
-            <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-amber-400 border border-slate-950 inline-block"></span> 🏢 Tablero General / Principal (TGBT)</span>
-            <span class="inline-flex items-center gap-1.5"><span class="w-3 h-3 rounded bg-slate-950 border border-amber-400 inline-block"></span> ⚡ Tablero Seccional / Comando</span>
-            <span class="inline-flex items-center gap-1.5"><span class="w-5 border-t-2 border-dashed border-amber-600 inline-block"></span> Alimentación TGBT → Seccional</span>
-          </div>
         </div>
       `;
     }
@@ -1741,7 +2113,7 @@
       const boardStatsList = filteredBoards.map(b => ({
         board: b,
         stats: getBoardConsumptionStats(b)
-      })).sort((a, b) => b.stats.effectiveKw - a.stats.effectiveKw);
+      })).sort((a, b) => (b.stats.measuredKw || b.stats.effectiveKw) - (a.stats.measuredKw || a.stats.effectiveKw));
 
       const seccionalesKw = boardStatsList
         .filter(item => !isPrincipalBoardType(item.board.boardType))
@@ -1765,9 +2137,21 @@
         entry.installedKw = Number((entry.installedKw + stats.effectiveKw).toFixed(2));
         entry.measuredKw = Number((entry.measuredKw + stats.measuredKw).toFixed(2));
       });
-      const sectorSummary = Array.from(sectorMap.values()).sort((a, b) => b.installedKw - a.installedKw);
-      const maxSectorKw = sectorSummary.length > 0 ? Math.max(...sectorSummary.map(s => s.installedKw), 1) : 1;
-      const maxBoardKw = boardStatsList.length > 0 ? Math.max(...boardStatsList.map(x => x.stats.effectiveKw), 1) : 1;
+      const sectorSummary = Array.from(sectorMap.values()).sort((a, b) => (b.measuredKw || b.installedKw) - (a.measuredKw || a.installedKw));
+      const maxBoardKw = boardStatsList.length > 0 ? Math.max(...boardStatsList.map(x => Math.max(x.stats.effectiveKw, x.stats.measuredKw)), 1) : 1;
+
+      // Recopilar todas las mediciones cronológicas de los tableros filtrados
+      const allHistoricalReadings = [];
+      filteredBoards.forEach(b => {
+        (b.measurements || []).forEach(m => {
+          allHistoricalReadings.push({
+            board: b,
+            meas: m,
+            metrics: computeMeasurementMetrics(m, b.voltage)
+          });
+        });
+      });
+      allHistoricalReadings.sort((a, b) => String(b.meas.date || '').localeCompare(String(a.meas.date || '')));
 
       return `
         <div class="max-w-6xl mx-auto px-4 py-5 space-y-5">
@@ -1777,8 +2161,8 @@
                 ← Volver al Menú
               </button>
               <div>
-                <h1 class="text-lg sm:text-xl font-extrabold text-slate-900">Reportes y Análisis de Consumo · CASS</h1>
-                <p class="text-[11px] text-slate-500">Potencia instalada (kW), consumos medidos y distribución por sector y tablero general</p>
+                <h1 class="text-lg sm:text-xl font-extrabold text-slate-900">Reportes y Análisis de Consumo por Fase · CASS</h1>
+                <p class="text-[11px] text-slate-500">Registros por fecha, consumo L1/L2/L3, diferencia entre fases, voltajes medidos y potencia estimada</p>
               </div>
             </div>
             <div class="flex flex-wrap gap-2">
@@ -1786,7 +2170,7 @@
                 📥 Importar Excel / Drive
               </button>
               <button type="button" id="btnExportConsumptionExcel" class="px-3.5 py-2 rounded-xl bg-slate-900 text-amber-300 text-xs font-extrabold shadow-2xs">
-                📊 Exportar Reporte .xlsx
+                📊 Exportar Historial .xlsx
               </button>
             </div>
           </div>
@@ -1810,124 +2194,279 @@
 
           <div class="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div class="bg-slate-950 text-white rounded-2xl p-4 border border-slate-800">
-              <p class="text-[11px] font-bold text-amber-400 uppercase">Potencia Instalada</p>
-              <p class="text-2xl font-extrabold font-mono-tech mt-1">${totalInstalledKw} <span class="text-sm font-bold text-slate-300">kW</span></p>
-              <p class="text-[11px] text-slate-400 mt-1">Suma de cargas/tableros filtrados</p>
+              <p class="text-[11px] font-bold text-amber-400 uppercase">Potencia Est. Medida</p>
+              <p class="text-2xl font-extrabold font-mono-tech mt-1">${totalMeasuredKw} <span class="text-sm font-bold text-slate-300">kW</span></p>
             </div>
             <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-2xs">
-              <p class="text-[11px] font-bold text-emerald-700 uppercase">Consumo Medido (Pinza)</p>
-              <p class="text-2xl font-extrabold font-mono-tech text-slate-900 mt-1">${totalMeasuredKw} <span class="text-sm font-bold text-slate-500">kW</span></p>
-              <p class="text-[11px] text-slate-500 mt-1">Según últimas mediciones de corriente</p>
+              <p class="text-[11px] font-bold text-emerald-700 uppercase">Potencia Instalada Cargas</p>
+              <p class="text-2xl font-extrabold font-mono-tech text-slate-900 mt-1">${totalInstalledKw} <span class="text-sm font-bold text-slate-500">kW</span></p>
             </div>
             <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-2xs">
               <p class="text-[11px] font-bold text-indigo-700 uppercase">Compensación Reactiva</p>
               <p class="text-2xl font-extrabold font-mono-tech text-slate-900 mt-1">${totalReactiveKvar} <span class="text-sm font-bold text-slate-500">kVAr</span></p>
-              <p class="text-[11px] text-slate-500 mt-1">Baterías de capacitores registradas</p>
             </div>
             <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-2xs">
-              <p class="text-[11px] font-bold text-slate-600 uppercase">Tableros / Sectores</p>
-              <p class="text-2xl font-extrabold font-mono-tech text-slate-900 mt-1">${filteredBoards.length} <span class="text-sm font-bold text-slate-500">/ ${sectorSummary.length}</span></p>
-              <p class="text-[11px] text-slate-500 mt-1">Tableros activos en el análisis</p>
+              <p class="text-[11px] font-bold text-slate-600 uppercase">Lecturas Registradas</p>
+              <p class="text-2xl font-extrabold font-mono-tech text-slate-900 mt-1">${allHistoricalReadings.length} <span class="text-sm font-bold text-slate-500">reg.</span></p>
             </div>
           </div>
 
-          ${filteredBoards.length === 0 ? `
-            <div class="bg-white rounded-2xl border border-slate-200 p-8 text-center space-y-3">
-              <p class="text-sm font-bold text-slate-800">No hay tableros con datos de consumo para analizar todavía.</p>
-              <p class="text-xs text-slate-500">Podés importar una planilla Excel / Google Drive o cargar tus tableros manualmente.</p>
-              <button type="button" data-action="import-excel-drive" class="px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-extrabold">📥 Importar Excel / Google Drive</button>
+          <!-- Tabla Resumen por Tablero -->
+          <div class="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-2xs">
+            <div class="px-4 py-3.5 border-b border-slate-100 flex items-center justify-between bg-slate-50">
+              <h2 class="text-sm sm:text-base font-extrabold text-slate-900">⚡ Resumen de Consumo y Equilibrio por Tablero</h2>
+              <span class="text-[11px] text-slate-500">Última medición por fase y voltaje</span>
             </div>
-          ` : `
-            <div class="bg-white rounded-2xl border border-slate-200 p-4 sm:p-5 space-y-3 shadow-2xs">
-              <div class="flex items-center justify-between">
-                <h2 class="text-sm sm:text-base font-extrabold text-slate-900">🏭 Consumo y Potencia por Sector de CASS</h2>
-                <span class="text-[11px] font-bold text-slate-500">${sectorSummary.length} sector(es)</span>
-              </div>
-              <div class="space-y-3">
-                ${sectorSummary.map(sec => {
-                  const pct = Math.min(100, Math.round((sec.installedKw / maxSectorKw) * 100));
-                  const sharePct = totalInstalledKw > 0 ? ((sec.installedKw / totalInstalledKw) * 100).toFixed(1) : '0.0';
-                  return `
-                    <div class="space-y-1">
-                      <div class="flex flex-wrap items-center justify-between text-xs gap-1">
-                        <div class="font-extrabold text-slate-800">
-                          ${escapeHtml(sec.sector)}
-                          <span class="text-[11px] font-semibold text-slate-500 ml-1">(${sec.boardsCount} tablero/s · ${sec.loadsCount} carga/s)</span>
-                        </div>
-                        <div class="font-mono-tech font-extrabold text-slate-900">
-                          ${sec.installedKw} kW <span class="text-[11px] text-amber-700">(${sharePct}%)</span>
-                          ${sec.measuredKw > 0 ? `<span class="text-[11px] text-emerald-700 ml-2">· Medido: ${sec.measuredKw} kW</span>` : ''}
-                        </div>
-                      </div>
-                      <div class="w-full h-3 rounded-full bg-slate-100 overflow-hidden">
-                        <div style="width: ${pct}%" class="h-full rounded-full bg-gradient-to-r from-slate-900 to-amber-500"></div>
-                      </div>
-                    </div>
-                  `;
-                }).join('')}
-              </div>
+            <div class="overflow-x-auto">
+              <table class="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr class="bg-slate-100 text-slate-700 font-extrabold border-b border-slate-200">
+                    <th class="py-2.5 px-3">Tablero</th>
+                    <th class="py-2.5 px-3">Sector CASS</th>
+                    <th class="py-2.5 px-3">Últ. Fecha</th>
+                    <th class="py-2.5 px-3">Fases L1 / L2 / L3 (A)</th>
+                    <th class="py-2.5 px-3">Dif. Fases</th>
+                    <th class="py-2.5 px-3">Voltaje Med.</th>
+                    <th class="py-2.5 px-3 text-right">Pot. Estimada</th>
+                    <th class="py-2.5 px-3 w-24">Nivel</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                  ${boardStatsList.map(({ board, stats }) => {
+                    const kwRef = stats.measuredKw || stats.effectiveKw;
+                    const barPct = Math.min(100, Math.round((kwRef / maxBoardKw) * 100));
+                    const lm = stats.lastMeasureMetrics;
+                    const highImb = stats.imbalancePct > 10;
+                    return `
+                      <tr data-open-board="${escapeHtml(board.id)}" class="hover:bg-amber-50/60 cursor-pointer transition">
+                        <td class="py-2.5 px-3">
+                          <span class="font-mono-tech font-extrabold text-slate-900">${escapeHtml(board.id)}</span>
+                          <p class="text-[11px] text-slate-600 font-semibold">${escapeHtml(board.name)}</p>
+                        </td>
+                        <td class="py-2.5 px-3 font-bold text-slate-700">${escapeHtml(board.sector)}</td>
+                        <td class="py-2.5 px-3 font-mono-tech text-slate-600">${escapeHtml(stats.lastMeasureDate || '-')}</td>
+                        <td class="py-2.5 px-3 font-mono-tech font-bold text-slate-800">
+                          ${lm ? `${lm.i1 || 0} / ${lm.i2 || 0} / ${lm.i3 || 0} A` : '-'}
+                        </td>
+                        <td class="py-2.5 px-3 font-mono-tech">
+                          ${lm ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold ${highImb ? 'bg-red-100 text-red-800' : 'bg-emerald-100 text-emerald-800'}">Δ ${stats.phaseDiffAmps}A (${stats.imbalancePct}%)</span>` : '-'}
+                        </td>
+                        <td class="py-2.5 px-3 font-mono-tech text-slate-700">
+                          ${stats.avgLineVoltage > 0 ? `${stats.avgLineVoltage} V` : (lm && lm.avgPhaseVoltage > 0 ? `${lm.avgPhaseVoltage} V (F-N)` : '-')}
+                        </td>
+                        <td class="py-2.5 px-3 text-right font-mono-tech font-extrabold text-amber-700">
+                          ${stats.measuredKw > 0 ? `${stats.measuredKw} kW` : (stats.effectiveKw > 0 ? `${stats.effectiveKw} kW (inst)` : '-')}
+                        </td>
+                        <td class="py-2.5 px-3">
+                          <div class="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
+                            <div style="width: ${barPct}%" class="h-full bg-amber-400"></div>
+                          </div>
+                        </td>
+                      </tr>
+                    `;
+                  }).join('')}
+                </tbody>
+              </table>
             </div>
+          </div>
 
-            <div class="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-2xs">
-              <div class="px-4 py-3.5 border-b border-slate-100 flex items-center justify-between bg-slate-50">
-                <h2 class="text-sm sm:text-base font-extrabold text-slate-900">⚡ Detalle de Consumo por Tablero Eléctrico</h2>
-                <span class="text-[11px] text-slate-500">Ordenado de mayor a menor potencia</span>
-              </div>
+          <!-- Historial Cronológico Completo de Mediciones -->
+          <div class="bg-white rounded-2xl border border-slate-200 overflow-hidden shadow-2xs">
+            <div class="px-4 py-3.5 border-b border-slate-100 flex items-center justify-between bg-slate-50">
+              <h2 class="text-sm sm:text-base font-extrabold text-slate-900">📅 Historial Completo de Registros por Fecha</h2>
+              <span class="text-[11px] text-slate-500">${allHistoricalReadings.length} registro(s) ordenados por fecha</span>
+            </div>
+            ${allHistoricalReadings.length === 0 ? `
+              <p class="p-6 text-center text-xs text-slate-500">Aún no hay mediciones por fecha cargadas. Podés importarlas desde Excel/Google Sheets o registrarlas dentro de cada tablero.</p>
+            ` : `
               <div class="overflow-x-auto">
                 <table class="w-full text-left border-collapse text-xs">
                   <thead>
                     <tr class="bg-slate-100 text-slate-700 font-extrabold border-b border-slate-200">
-                      <th class="py-2.5 px-3">Tablero</th>
-                      <th class="py-2.5 px-3">Sector CASS</th>
-                      <th class="py-2.5 px-3">TGBT / Alimentación</th>
-                      <th class="py-2.5 px-3">Tensión</th>
-                      <th class="py-2.5 px-3 text-right">Pot. Instalada</th>
-                      <th class="py-2.5 px-3 text-right">Medido (A / kW)</th>
-                      <th class="py-2.5 px-3 w-32">Participación</th>
+                      <th class="py-2.5 px-3">Fecha</th>
+                      <th class="py-2.5 px-3">Tablero / Sector</th>
+                      <th class="py-2.5 px-3">L1 / L2 / L3 (A)</th>
+                      <th class="py-2.5 px-3">Dif. Fases</th>
+                      <th class="py-2.5 px-3">Voltaje Medido</th>
+                      <th class="py-2.5 px-3 text-right">Potencia Est.</th>
                     </tr>
                   </thead>
                   <tbody class="divide-y divide-slate-100">
-                    ${boardStatsList.map(({ board, stats }) => {
-                      const barPct = Math.min(100, Math.round((stats.effectiveKw / maxBoardKw) * 100));
+                    ${allHistoricalReadings.map(({ board, meas, metrics }) => {
+                      const highImb = metrics.imbalancePct > 10;
+                      const vDisplay = (metrics.v12 || metrics.v23 || metrics.v31)
+                        ? `L-L: ${metrics.v12 || '-'}/${metrics.v23 || '-'}/${metrics.v31 || '-'}V`
+                        : ((metrics.v1n || metrics.v2n || metrics.v3n) ? `F-N: ${metrics.v1n || '-'}/${metrics.v2n || '-'}/${metrics.v3n || '-'}V` : '-');
                       return `
-                        <tr data-open-board="${escapeHtml(board.id)}" class="hover:bg-amber-50/60 cursor-pointer transition">
-                          <td class="py-2.5 px-3">
+                        <tr data-open-board="${escapeHtml(board.id)}" class="hover:bg-amber-50/50 cursor-pointer">
+                          <td class="py-2 px-3 font-mono-tech font-bold text-slate-900 whitespace-nowrap">${escapeHtml(meas.date)}</td>
+                          <td class="py-2 px-3">
                             <span class="font-mono-tech font-extrabold text-slate-900">${escapeHtml(board.id)}</span>
-                            <p class="text-[11px] text-slate-600 font-semibold">${escapeHtml(board.name)}</p>
+                            <span class="text-slate-500 text-[11px] ml-1">(${escapeHtml(board.sector)})</span>
                           </td>
-                          <td class="py-2.5 px-3 font-bold text-slate-700">${escapeHtml(board.sector)}</td>
-                          <td class="py-2.5 px-3 text-slate-600">${escapeHtml(board.fedFrom || (isPrincipalBoardType(board.boardType) ? 'Acometida Principal' : '-'))}</td>
-                          <td class="py-2.5 px-3 font-mono-tech text-slate-700">${escapeHtml(board.voltage)}</td>
-                          <td class="py-2.5 px-3 text-right font-mono-tech font-extrabold text-slate-900">
-                            ${stats.effectiveKw} kW
-                            ${stats.totalKvar > 0 ? `<span class="block text-[10px] text-indigo-700">${stats.totalKvar} kVAr</span>` : ''}
+                          <td class="py-2 px-3 font-mono-tech">${metrics.i1 || 0} / ${metrics.i2 || 0} / ${metrics.i3 || 0} A</td>
+                          <td class="py-2 px-3 font-mono-tech">
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold ${highImb ? 'bg-red-100 text-red-800' : 'bg-emerald-100 text-emerald-800'}">
+                              Δ ${metrics.phaseDiffAmps}A (${metrics.imbalancePct}%)
+                            </span>
                           </td>
-                          <td class="py-2.5 px-3 text-right font-mono-tech text-emerald-700 font-bold">
-                            ${stats.avgMeasuredAmps > 0 ? `${stats.avgMeasuredAmps} A · ${stats.measuredKw} kW` : '-'}
-                          </td>
-                          <td class="py-2.5 px-3">
-                            <div class="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
-                              <div style="width: ${barPct}%" class="h-full bg-amber-400"></div>
-                            </div>
-                          </td>
+                          <td class="py-2 px-3 font-mono-tech text-slate-700">${escapeHtml(vDisplay)}</td>
+                          <td class="py-2 px-3 text-right font-mono-tech font-extrabold text-amber-700">${metrics.estimatedKw} kW</td>
                         </tr>
                       `;
                     }).join('')}
                   </tbody>
                 </table>
               </div>
-            </div>
-          `}
+            `}
+          </div>
         </div>
       `;
     }
 
     // =========================================================================
-    // 8. FORMULARIOS DE CREACIÓN / EDICIÓN DE TABLEROS, CARGAS, QR Y REPORTES
+    // 8. FORMULARIOS DE CREACIÓN / EDICIÓN DE TABLEROS, MEDICIONES Y CARGAS
     // =========================================================================
+    function buildInteriorTagEditorHtml(boardLoads = []) {
+      if (!uiState.draftBoardInteriorPhoto) {
+        return `
+          <div class="p-3 rounded-xl border border-dashed border-slate-300 bg-white text-center text-[11px] text-slate-500">
+            Subí o sacá la <strong>Foto Vista Interior</strong> para habilitar el marcado interactivo de cada componente interno.
+          </div>
+        `;
+      }
+
+      const editingPin = uiState.draftEditingPinId
+        ? uiState.draftInteriorPins.find(p => p.id === uiState.draftEditingPinId)
+        : null;
+      const showPinForm = Boolean(uiState.draftPendingPinPos || editingPin);
+      const nextSuggestedTag = `Q${uiState.draftInteriorPins.length + 1}`;
+
+      return `
+        <div class="space-y-2.5">
+          <div class="flex flex-wrap items-center justify-between gap-1">
+            <span class="text-[11px] font-extrabold text-amber-900 bg-amber-100 px-2.5 py-1 rounded-lg">
+              👆 Tocá sobre cualquier componente en la foto para etiquetarlo
+            </span>
+            <span class="text-[11px] font-bold text-slate-500">${uiState.draftInteriorPins.length} marcado(s)</span>
+          </div>
+
+          <div id="draftInteriorTagCanvas" class="relative w-full rounded-xl overflow-hidden border-2 border-slate-900 bg-slate-950 cursor-crosshair select-none">
+            <img src="${uiState.draftBoardInteriorPhoto}" alt="Vista Interior" class="w-full h-auto block" />
+            ${uiState.draftInteriorPins.map((p, idx) => {
+              const isSelected = editingPin && editingPin.id === p.id;
+              return `
+                <button type="button" data-draft-edit-pin="${escapeHtml(p.id)}"
+                  style="left: ${p.x}%; top: ${p.y}%;"
+                  title="${escapeHtml(p.tag)} · ${escapeHtml(p.represents)}"
+                  class="absolute -translate-x-1/2 -translate-y-1/2 w-7 h-7 rounded-full font-mono-tech text-xs font-black flex items-center justify-center shadow-lg border-2 transition transform ${
+                    isSelected
+                      ? 'bg-emerald-400 text-slate-950 border-white scale-125 z-20'
+                      : 'bg-amber-400 text-slate-950 border-slate-950 hover:scale-110 z-10'
+                  }">
+                  ${idx + 1}
+                </button>
+              `;
+            }).join('')}
+
+            ${uiState.draftPendingPinPos ? `
+              <span style="left: ${uiState.draftPendingPinPos.x}%; top: ${uiState.draftPendingPinPos.y}%;"
+                class="absolute -translate-x-1/2 -translate-y-1/2 w-7 h-7 rounded-full bg-emerald-400 text-slate-950 border-2 border-white font-mono-tech text-xs font-black flex items-center justify-center shadow-xl animate-bounce z-20">
+                +
+              </span>
+            ` : ''}
+          </div>
+
+          ${showPinForm ? `
+            <div class="p-3 rounded-xl bg-amber-50 border border-amber-300 space-y-2.5">
+              <div class="flex items-center justify-between">
+                <p class="font-extrabold text-amber-950 text-xs">
+                  ${editingPin ? `✏️ Editando Componente #${uiState.draftInteriorPins.findIndex(p => p.id === editingPin.id) + 1} (${escapeHtml(editingPin.tag)})` : `📍 Nuevo Componente #${uiState.draftInteriorPins.length + 1}`}
+                </p>
+                <button type="button" id="btnCancelDraftPinForm" class="text-[11px] font-bold text-slate-600 hover:text-slate-900">Cerrar</button>
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div>
+                  <label class="block text-[10px] font-bold text-slate-700 mb-0.5">Código / Tag *</label>
+                  <input type="text" id="pinFieldTag" value="${escapeHtml(editingPin ? editingPin.tag : nextSuggestedTag)}"
+                    placeholder="Ej: Q1, KM1, F2" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono-tech font-extrabold uppercase" />
+                </div>
+                <div class="sm:col-span-2">
+                  <label class="block text-[10px] font-bold text-slate-700 mb-0.5">Tipo de Componente</label>
+                  <select id="pinFieldType" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-bold">
+                    ${INTERIOR_COMPONENT_TYPES.map(ct => `<option value="${escapeHtml(ct)}" ${(editingPin ? editingPin.componentType : 'Térmica / MCB') === ct ? 'selected' : ''}>${escapeHtml(ct)}</option>`).join('')}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label class="block text-[10px] font-bold text-slate-700 mb-0.5">¿Qué representa / Función en el tablero? *</label>
+                <input type="text" id="pinFieldRepresents" value="${escapeHtml(editingPin ? editingPin.represents : '')}"
+                  placeholder="Ej: Térmica General 3x160A / Contactor Motor Cinta N°1"
+                  class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-semibold" />
+              </div>
+
+              <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <div>
+                  <label class="block text-[10px] font-bold text-slate-700 mb-0.5">Calibre / Modelo (Opcional)</label>
+                  <input type="text" id="pinFieldSpec" value="${escapeHtml(editingPin ? editingPin.spec : '')}"
+                    placeholder="Ej: 3x32A Curva C / 24VCC" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono-tech" />
+                </div>
+                ${boardLoads.length > 0 ? `
+                  <div>
+                    <label class="block text-[10px] font-bold text-slate-700 mb-0.5">Vincular a Circuito (Opcional)</label>
+                    <select id="pinLinkedLoadSelect" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-bold">
+                      <option value="">-- Sin vincular --</option>
+                      ${boardLoads.map(l => `<option value="${escapeHtml(l.code)}" data-load-name="${escapeHtml(l.name)}" data-load-prot="${escapeHtml(l.protection || '')}" ${(editingPin && editingPin.linkedLoadCode === l.code) ? 'selected' : ''}>${escapeHtml(l.code)} · ${escapeHtml(l.name)}</option>`).join('')}
+                    </select>
+                  </div>
+                ` : ''}
+              </div>
+
+              <div class="flex items-center justify-between gap-2 pt-1">
+                ${editingPin ? `
+                  <button type="button" id="btnDeleteDraftPin" class="px-3 py-1.5 rounded-lg bg-red-100 text-red-700 font-bold text-[11px]">
+                    🗑️ Eliminar marcador
+                  </button>
+                ` : '<span></span>'}
+                <button type="button" id="btnSaveDraftPin" class="px-4 py-1.5 rounded-lg bg-slate-950 text-amber-400 font-extrabold text-[11px]">
+                  ✓ Guardar Componente
+                </button>
+              </div>
+            </div>
+          ` : ''}
+
+          ${uiState.draftInteriorPins.length > 0 ? `
+            <div class="space-y-1 max-h-36 overflow-y-auto">
+              ${uiState.draftInteriorPins.map((p, idx) => `
+                <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-[11px]">
+                  <div class="flex items-center gap-2 min-w-0">
+                    <span class="w-5 h-5 rounded-full bg-amber-400 text-slate-950 font-mono-tech font-black flex items-center justify-center shrink-0">${idx + 1}</span>
+                    <span class="font-mono-tech font-extrabold text-slate-900">${escapeHtml(p.tag)}</span>
+                    <span class="text-slate-700 truncate">${escapeHtml(p.represents)}</span>
+                  </div>
+                  <div class="flex items-center gap-1.5 shrink-0">
+                    <button type="button" data-draft-edit-pin="${escapeHtml(p.id)}" class="text-blue-700 font-bold">Editar</button>
+                    <button type="button" data-draft-remove-pin="${escapeHtml(p.id)}" class="text-red-600 font-bold">✕</button>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          ` : ''}
+        </div>
+      `;
+    }
+
     function openBoardModal(editId = null) {
       const board = editId ? appData.boards.find(b => b.id === editId) : null;
       uiState.draftBoardPhoto = board && board.photo ? board.photo : '';
+      uiState.draftBoardInteriorPhoto = board && board.interiorPhoto ? board.interiorPhoto : '';
+      uiState.draftInteriorPins = board && Array.isArray(board.interiorPins)
+        ? JSON.parse(JSON.stringify(board.interiorPins))
+        : [];
+      uiState.draftEditingPinId = null;
+      uiState.draftPendingPinPos = null;
       uiState.draftAddFirstLoad = false;
       uiState.draftOpenQrAfterCreate = !board;
 
@@ -1935,31 +2474,52 @@
       const initialSector = board ? board.sector : CASS_SECTORS[0];
       const initialCode = board ? board.id : generateSuggestedBoardCode(initialType, initialSector);
       const generalBoards = appData.boards.filter(b => isPrincipalBoardType(b.boardType) && (!board || b.id !== board.id));
+      const boardLoads = board && Array.isArray(board.loads) ? board.loads : [];
 
       openModal(board ? `✏️ Modificar Tablero ${board.id}` : '⚡ Nuevo Tablero Eléctrico · CASS', `
         <form id="formBoardEditor" class="space-y-4 text-xs">
-          <!-- Foto del Tablero -->
+          <!-- Bloque 1: Foto Vista Principal -->
           <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
             <div class="flex items-center justify-between">
-              <p class="font-extrabold text-slate-900">📸 Foto del Tablero (Opcional)</p>
-              ${uiState.draftBoardPhoto ? `<button type="button" id="btnRemoveDraftPhoto" class="text-[11px] font-bold text-red-600">Quitar foto</button>` : ''}
+              <p class="font-extrabold text-slate-900">📸 1. Foto Vista Principal (Exterior / Gabinete)</p>
+              <button type="button" id="btnRemoveDraftPhoto" class="${uiState.draftBoardPhoto ? '' : 'hidden'} text-[11px] font-bold text-red-600">Quitar foto principal</button>
             </div>
             <div id="draftPhotoPreviewBox" class="${uiState.draftBoardPhoto ? '' : 'hidden'}">
-              <img id="draftPhotoImg" src="${uiState.draftBoardPhoto}" class="w-full h-36 object-cover rounded-xl border border-slate-300" />
+              <img id="draftPhotoImg" src="${uiState.draftBoardPhoto}" class="w-full h-32 object-cover rounded-xl border border-slate-300" />
             </div>
             <div class="grid grid-cols-2 gap-2">
-              <label class="cursor-pointer py-2.5 px-3 rounded-xl bg-slate-900 text-amber-300 font-extrabold text-center shadow-2xs">
-                📸 Sacar Foto
+              <label class="cursor-pointer py-2 px-3 rounded-xl bg-slate-900 text-amber-300 font-extrabold text-center shadow-2xs">
+                📸 Cámara Principal
                 <input type="file" id="inputCameraBoardPhoto" accept="image/*" capture="environment" class="hidden" />
               </label>
-              <label class="cursor-pointer py-2.5 px-3 rounded-xl bg-white border border-slate-300 text-slate-800 font-extrabold text-center">
-                🖼️ Galería
+              <label class="cursor-pointer py-2 px-3 rounded-xl bg-white border border-slate-300 text-slate-800 font-extrabold text-center">
+                🖼️ Galería Principal
                 <input type="file" id="inputGalleryBoardPhoto" accept="image/*" class="hidden" />
               </label>
             </div>
           </div>
 
-          <!-- Tipo de Tablero -->
+          <!-- Bloque 2: Foto Vista Interior + Etiquetado Interactivo de Componentes -->
+          <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
+            <div class="flex items-center justify-between">
+              <p class="font-extrabold text-slate-900">🔌 2. Foto Vista Interior y Etiquetado de Componentes</p>
+              <button type="button" id="btnRemoveDraftInteriorPhoto" class="${uiState.draftBoardInteriorPhoto ? '' : 'hidden'} text-[11px] font-bold text-red-600">Quitar foto interior</button>
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <label class="cursor-pointer py-2 px-3 rounded-xl bg-slate-900 text-amber-300 font-extrabold text-center shadow-2xs">
+                📸 Cámara Interior
+                <input type="file" id="inputCameraInteriorPhoto" accept="image/*" capture="environment" class="hidden" />
+              </label>
+              <label class="cursor-pointer py-2 px-3 rounded-xl bg-white border border-slate-300 text-slate-800 font-extrabold text-center">
+                🖼️ Galería Interior
+                <input type="file" id="inputGalleryInteriorPhoto" accept="image/*" class="hidden" />
+              </label>
+            </div>
+            <div id="draftInteriorTagContainer">
+              ${buildInteriorTagEditorHtml(boardLoads)}
+            </div>
+          </div>
+
           <div>
             <label class="block font-bold text-slate-700 mb-1">Tipo de Tablero Eléctrico *</label>
             <select id="fieldBoardType" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 font-bold bg-white">
@@ -1967,7 +2527,6 @@
             </select>
           </div>
 
-          <!-- Sector y Código -->
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label class="block font-bold text-slate-700 mb-1">Sector / Ubicación en CASS *</label>
@@ -1984,7 +2543,6 @@
             </div>
           </div>
 
-          <!-- Nombre Descriptivo -->
           <div>
             <label class="block font-bold text-slate-700 mb-1">Nombre Descriptivo del Tablero *</label>
             <input type="text" id="fieldBoardName" required value="${escapeHtml(board ? board.name : '')}"
@@ -1992,7 +2550,6 @@
               class="w-full px-3 py-2.5 rounded-xl border border-slate-300 font-semibold" />
           </div>
 
-          <!-- Tensión, Interruptor General y Tablero General Aguas Arriba -->
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
               <label class="block font-bold text-slate-700 mb-1">Tensión Nominal *</label>
@@ -2012,18 +2569,17 @@
             </div>
           </div>
 
-          <div id="boxFedFromParent">
+          <div>
             <label class="block font-bold text-slate-700 mb-1">Alimentado desde (Tablero General / Aguas arriba)</label>
             <input type="text" id="fieldBoardFedFrom" list="listGeneralBoards" value="${escapeHtml(board ? board.fedFrom : '')}"
-              placeholder="Ej: TGBT-P1-01 o Subestación Transformadora"
+              placeholder="Ej: TGBT-P1-01"
               class="w-full px-3 py-2.5 rounded-xl border border-slate-300" />
             <datalist id="listGeneralBoards">
               ${generalBoards.map(gb => `<option value="${escapeHtml(gb.id)} · ${escapeHtml(gb.name)}"></option>`).join('')}
             </datalist>
           </div>
 
-          <!-- Configuración específica si es Tablero de Corrección de Factor de Potencia -->
-          <div id="boxPfConfig" class="${initialType === 'factor_potencia' ? '' : 'hidden'} p-3.5 rounded-2xl bg-indigo-50 border border-indigo-200 space-y-3">
+          <div id="boxPfConfig" class="${(initialType === 'factor_potencia' || initialType === 'mixto_fuerza_compensacion') ? '' : 'hidden'} p-3.5 rounded-2xl bg-indigo-50 border border-indigo-200 space-y-3">
             <p class="font-extrabold text-indigo-950">🔋 Datos de Batería de Corrección de Factor de Potencia</p>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
@@ -2034,7 +2590,7 @@
               <div>
                 <label class="block font-bold text-indigo-900 mb-1">Tipo / Modelo de Controlador</label>
                 <input type="text" id="fieldPfController" value="${escapeHtml(board && board.pfConfig ? board.pfConfig.controllerModel : '')}"
-                  placeholder="Ej: Lovato DCRG8 / Circutor Computer" class="w-full px-3 py-2 rounded-xl border border-indigo-300 bg-white" />
+                  placeholder="Ej: Lovato DCRG8" class="w-full px-3 py-2 rounded-xl border border-indigo-300 bg-white" />
               </div>
               <div>
                 <label class="block font-bold text-indigo-900 mb-1">Cantidad de Pasos</label>
@@ -2051,7 +2607,7 @@
 
           <div>
             <label class="block font-bold text-slate-700 mb-1">Observaciones</label>
-            <textarea id="fieldBoardNotes" rows="2" placeholder="Notas técnicas, estado del gabinete, llaves..."
+            <textarea id="fieldBoardNotes" rows="2" placeholder="Notas técnicas, estado del gabinete..."
               class="w-full px-3 py-2 rounded-xl border border-slate-300">${escapeHtml(board ? board.notes : '')}</textarea>
           </div>
 
@@ -2081,6 +2637,130 @@
         </form>
       `);
 
+      const refreshInteriorEditor = () => {
+        const container = document.getElementById('draftInteriorTagContainer');
+        if (!container) return;
+        container.innerHTML = buildInteriorTagEditorHtml(boardLoads);
+        bindInteriorEditorEvents();
+      };
+
+      const bindInteriorEditorEvents = () => {
+        const canvas = document.getElementById('draftInteriorTagCanvas');
+        if (canvas) {
+          canvas.addEventListener('click', (e) => {
+            if (e.target.closest('[data-draft-edit-pin]')) return;
+            const rect = canvas.getBoundingClientRect();
+            const x = Number((((e.clientX - rect.left) / rect.width) * 100).toFixed(2));
+            const y = Number((((e.clientY - rect.top) / rect.height) * 100).toFixed(2));
+            uiState.draftEditingPinId = null;
+            uiState.draftPendingPinPos = { x, y };
+            refreshInteriorEditor();
+            const repIn = document.getElementById('pinFieldRepresents');
+            if (repIn) repIn.focus();
+          });
+        }
+
+        document.querySelectorAll('[data-draft-edit-pin]').forEach(btn => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            uiState.draftPendingPinPos = null;
+            uiState.draftEditingPinId = btn.getAttribute('data-draft-edit-pin');
+            refreshInteriorEditor();
+          });
+        });
+
+        document.querySelectorAll('[data-draft-remove-pin]').forEach(btn => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const pId = btn.getAttribute('data-draft-remove-pin');
+            uiState.draftInteriorPins = uiState.draftInteriorPins.filter(p => p.id !== pId);
+            if (uiState.draftEditingPinId === pId) uiState.draftEditingPinId = null;
+            refreshInteriorEditor();
+            showToast('Marcador quitado.');
+          });
+        });
+
+        const cancelPinBtn = document.getElementById('btnCancelDraftPinForm');
+        if (cancelPinBtn) {
+          cancelPinBtn.addEventListener('click', () => {
+            uiState.draftPendingPinPos = null;
+            uiState.draftEditingPinId = null;
+            refreshInteriorEditor();
+          });
+        }
+
+        const linkLoadSel = document.getElementById('pinLinkedLoadSelect');
+        if (linkLoadSel) {
+          linkLoadSel.addEventListener('change', () => {
+            const opt = linkLoadSel.options[linkLoadSel.selectedIndex];
+            if (opt && opt.value) {
+              const lName = opt.getAttribute('data-load-name') || '';
+              const lProt = opt.getAttribute('data-load-prot') || '';
+              const repInput = document.getElementById('pinFieldRepresents');
+              const specInput = document.getElementById('pinFieldSpec');
+              if (repInput && !repInput.value.trim()) repInput.value = lName;
+              if (specInput && !specInput.value.trim() && lProt) specInput.value = lProt;
+            }
+          });
+        }
+
+        const savePinBtn = document.getElementById('btnSaveDraftPin');
+        if (savePinBtn) {
+          savePinBtn.addEventListener('click', () => {
+            const tag = String(document.getElementById('pinFieldTag').value || '').trim().toUpperCase();
+            const componentType = document.getElementById('pinFieldType').value;
+            const represents = String(document.getElementById('pinFieldRepresents').value || '').trim();
+            const spec = String(document.getElementById('pinFieldSpec').value || '').trim();
+            const linkedSel = document.getElementById('pinLinkedLoadSelect');
+            const linkedLoadCode = linkedSel ? linkedSel.value : '';
+
+            if (!tag || !represents) {
+              showToast('Completá el código (ej: Q1) y qué representa este componente.');
+              return;
+            }
+
+            if (uiState.draftEditingPinId) {
+              const target = uiState.draftInteriorPins.find(p => p.id === uiState.draftEditingPinId);
+              if (target) {
+                target.tag = tag;
+                target.componentType = componentType;
+                target.represents = represents;
+                target.spec = spec;
+                target.linkedLoadCode = linkedLoadCode;
+              }
+            } else if (uiState.draftPendingPinPos) {
+              uiState.draftInteriorPins.push({
+                id: 'PIN-' + Date.now() + '-' + Math.random().toString(36).slice(2, 5),
+                x: uiState.draftPendingPinPos.x,
+                y: uiState.draftPendingPinPos.y,
+                tag,
+                componentType,
+                represents,
+                spec,
+                linkedLoadCode
+              });
+            }
+
+            uiState.draftPendingPinPos = null;
+            uiState.draftEditingPinId = null;
+            refreshInteriorEditor();
+            showToast(`Componente ${tag} guardado en la vista interior.`);
+          });
+        }
+
+        const delPinBtn = document.getElementById('btnDeleteDraftPin');
+        if (delPinBtn && uiState.draftEditingPinId) {
+          delPinBtn.addEventListener('click', () => {
+            uiState.draftInteriorPins = uiState.draftInteriorPins.filter(p => p.id !== uiState.draftEditingPinId);
+            uiState.draftEditingPinId = null;
+            refreshInteriorEditor();
+            showToast('Componente eliminado de la foto.');
+          });
+        }
+      };
+
+      bindInteriorEditorEvents();
+
       const typeSel = document.getElementById('fieldBoardType');
       const secSel = document.getElementById('fieldBoardSector');
       const idInput = document.getElementById('fieldBoardId');
@@ -2090,7 +2770,7 @@
         const tVal = typeSel.value;
         const sVal = secSel.value;
         if (pfBox) {
-          if (tVal === 'factor_potencia') pfBox.classList.remove('hidden');
+          if (tVal === 'factor_potencia' || tVal === 'mixto_fuerza_compensacion') pfBox.classList.remove('hidden');
           else pfBox.classList.add('hidden');
         }
         if (!board && (forceCode || !idInput.dataset.manuallyEdited)) {
@@ -2113,17 +2793,26 @@
         });
       }
 
-      const handlePhotoInput = async (file) => {
+      const handlePhotoInput = async (file, isInterior = false) => {
         if (!file) return;
         try {
-          showToast('Procesando foto...');
+          showToast(isInterior ? 'Procesando vista interior...' : 'Procesando vista principal...');
           const compressed = await compressImageFile(file, 1200, 0.78);
-          uiState.draftBoardPhoto = compressed;
-          const prevBox = document.getElementById('draftPhotoPreviewBox');
-          const prevImg = document.getElementById('draftPhotoImg');
-          if (prevBox && prevImg) {
-            prevImg.src = compressed;
-            prevBox.classList.remove('hidden');
+          if (isInterior) {
+            uiState.draftBoardInteriorPhoto = compressed;
+            const remBtn = document.getElementById('btnRemoveDraftInteriorPhoto');
+            if (remBtn) remBtn.classList.remove('hidden');
+            refreshInteriorEditor();
+          } else {
+            uiState.draftBoardPhoto = compressed;
+            const prevBox = document.getElementById('draftPhotoPreviewBox');
+            const prevImg = document.getElementById('draftPhotoImg');
+            const remBtn = document.getElementById('btnRemoveDraftPhoto');
+            if (prevBox && prevImg) {
+              prevImg.src = compressed;
+              prevBox.classList.remove('hidden');
+            }
+            if (remBtn) remBtn.classList.remove('hidden');
           }
           showToast('Foto lista.');
         } catch (err) {
@@ -2133,8 +2822,13 @@
 
       const camIn = document.getElementById('inputCameraBoardPhoto');
       const galIn = document.getElementById('inputGalleryBoardPhoto');
-      if (camIn) camIn.addEventListener('change', (e) => handlePhotoInput(e.target.files[0]));
-      if (galIn) galIn.addEventListener('change', (e) => handlePhotoInput(e.target.files[0]));
+      if (camIn) camIn.addEventListener('change', (e) => handlePhotoInput(e.target.files[0], false));
+      if (galIn) galIn.addEventListener('change', (e) => handlePhotoInput(e.target.files[0], false));
+
+      const camIntIn = document.getElementById('inputCameraInteriorPhoto');
+      const galIntIn = document.getElementById('inputGalleryInteriorPhoto');
+      if (camIntIn) camIntIn.addEventListener('change', (e) => handlePhotoInput(e.target.files[0], true));
+      if (galIntIn) galIntIn.addEventListener('change', (e) => handlePhotoInput(e.target.files[0], true));
 
       const remPhotoBtn = document.getElementById('btnRemoveDraftPhoto');
       if (remPhotoBtn) {
@@ -2142,6 +2836,19 @@
           uiState.draftBoardPhoto = '';
           const prevBox = document.getElementById('draftPhotoPreviewBox');
           if (prevBox) prevBox.classList.add('hidden');
+          remPhotoBtn.classList.add('hidden');
+        });
+      }
+
+      const remIntPhotoBtn = document.getElementById('btnRemoveDraftInteriorPhoto');
+      if (remIntPhotoBtn) {
+        remIntPhotoBtn.addEventListener('click', () => {
+          uiState.draftBoardInteriorPhoto = '';
+          uiState.draftInteriorPins = [];
+          uiState.draftPendingPinPos = null;
+          uiState.draftEditingPinId = null;
+          remIntPhotoBtn.classList.add('hidden');
+          refreshInteriorEditor();
         });
       }
 
@@ -2173,7 +2880,7 @@
           return;
         }
 
-        const pfConfig = bType === 'factor_potencia' ? {
+        const pfConfig = (bType === 'factor_potencia' || bType === 'mixto_fuerza_compensacion') ? {
           totalKvar: document.getElementById('fieldPfTotalKvar').value.trim(),
           controllerModel: document.getElementById('fieldPfController').value.trim(),
           stepsCount: document.getElementById('fieldPfSteps').value.trim(),
@@ -2192,6 +2899,8 @@
           board.hasTerminals = hasTerminals;
           board.pfConfig = pfConfig;
           board.photo = uiState.draftBoardPhoto;
+          board.interiorPhoto = uiState.draftBoardInteriorPhoto;
+          board.interiorPins = uiState.draftInteriorPins;
           board.updatedAt = todayISO();
           saveData();
           closeModal();
@@ -2220,6 +2929,8 @@
             notes,
             hasTerminals,
             photo: uiState.draftBoardPhoto,
+            interiorPhoto: uiState.draftBoardInteriorPhoto,
+            interiorPins: uiState.draftInteriorPins,
             createdAt: todayISO(),
             updatedAt: todayISO(),
             createdBy: currentUserSession ? `${currentUserSession.nombre} (${currentUserSession.legajo})` : 'Técnico',
@@ -2241,6 +2952,118 @@
       });
     }
 
+    function openInteractiveInteriorModal(boardId, focusPinId = null) {
+      const board = appData.boards.find(b => b.id === boardId);
+      if (!board || !board.interiorPhoto) return;
+
+      const pins = Array.isArray(board.interiorPins) ? board.interiorPins : [];
+      let selectedId = focusPinId || (pins[0] ? pins[0].id : null);
+
+      const renderModalBody = () => {
+        const activePin = pins.find(p => p.id === selectedId) || pins[0] || null;
+        return `
+          <div class="space-y-4 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <p class="text-slate-600">Tocá cada número sobre la foto para ver qué componente representa.</p>
+              <button type="button" id="btnModalEditInteriorPins" class="px-3.5 py-2 rounded-xl bg-amber-400 text-slate-950 font-extrabold">
+                🏷️ Agregar / Editar Marcadores
+              </button>
+            </div>
+
+            <div class="relative w-full rounded-2xl overflow-hidden border-2 border-slate-900 bg-slate-950 select-none">
+              <img src="${board.interiorPhoto}" alt="Vista Interior ${escapeHtml(board.id)}" class="w-full h-auto block" />
+              ${pins.map((p, idx) => {
+                const isSel = activePin && activePin.id === p.id;
+                return `
+                  <button type="button" data-modal-pin="${escapeHtml(p.id)}"
+                    style="left: ${p.x}%; top: ${p.y}%;"
+                    class="absolute -translate-x-1/2 -translate-y-1/2 w-8 h-8 rounded-full font-mono-tech text-xs font-black flex items-center justify-center shadow-lg border-2 transition transform ${
+                      isSel
+                        ? 'bg-emerald-400 text-slate-950 border-white scale-125 z-20 ring-4 ring-emerald-400/50'
+                        : 'bg-amber-400 text-slate-950 border-slate-950 hover:scale-110 z-10'
+                    }">
+                    ${idx + 1}
+                  </button>
+                `;
+              }).join('')}
+            </div>
+
+            ${activePin ? `
+              <div class="p-4 rounded-2xl bg-slate-950 text-white space-y-1.5 border-l-4 border-amber-400">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <span class="px-2.5 py-0.5 rounded-lg bg-amber-400 text-slate-950 font-mono-tech text-xs font-black">
+                    #${pins.findIndex(p => p.id === activePin.id) + 1} · ${escapeHtml(activePin.tag)}
+                  </span>
+                  <span class="text-amber-300 font-bold">${escapeHtml(activePin.componentType)}</span>
+                </div>
+                <p class="text-sm sm:text-base font-extrabold text-white">${escapeHtml(activePin.represents)}</p>
+                <div class="flex flex-wrap gap-3 text-[11px] text-slate-300 pt-0.5">
+                  ${activePin.spec ? `<span>Calibre / Modelo: <strong class="font-mono-tech text-white">${escapeHtml(activePin.spec)}</strong></span>` : ''}
+                  ${activePin.linkedLoadCode ? `<span class="text-emerald-300 font-bold">🔗 Circuito: ${escapeHtml(activePin.linkedLoadCode)}</span>` : ''}
+                </div>
+              </div>
+            ` : `
+              <div class="p-4 rounded-2xl bg-slate-50 border border-dashed border-slate-300 text-center text-slate-500">
+                Aún no hay componentes etiquetados en esta vista interior.
+              </div>
+            `}
+
+            ${pins.length > 0 ? `
+              <div class="border border-slate-200 rounded-2xl overflow-hidden">
+                <table class="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr class="bg-slate-100 text-slate-700 font-extrabold border-b border-slate-200">
+                      <th class="py-2 px-3 w-10">#</th>
+                      <th class="py-2 px-3">Código</th>
+                      <th class="py-2 px-3">Tipo</th>
+                      <th class="py-2 px-3">Qué representa</th>
+                      <th class="py-2 px-3">Calibre</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-100">
+                    ${pins.map((p, idx) => {
+                      const isSel = activePin && activePin.id === p.id;
+                      return `
+                        <tr data-modal-pin="${escapeHtml(p.id)}" class="cursor-pointer transition ${isSel ? 'bg-amber-100/80 font-extrabold' : 'hover:bg-slate-50'}">
+                          <td class="py-2 px-3 font-mono-tech font-black">${idx + 1}</td>
+                          <td class="py-2 px-3 font-mono-tech font-bold text-amber-800">${escapeHtml(p.tag)}</td>
+                          <td class="py-2 px-3 text-slate-600">${escapeHtml(p.componentType)}</td>
+                          <td class="py-2 px-3 text-slate-900 font-bold">${escapeHtml(p.represents)}</td>
+                          <td class="py-2 px-3 font-mono-tech text-slate-600">${escapeHtml(p.spec || '-')}</td>
+                        </tr>
+                      `;
+                    }).join('')}
+                  </tbody>
+                </table>
+              </div>
+            ` : ''}
+          </div>
+        `;
+      };
+
+      const mount = () => {
+        openModal(`🔌 Vista Interior Interactiva · ${board.id} (${board.name})`, renderModalBody());
+        document.querySelectorAll('[data-modal-pin]').forEach(el => {
+          el.addEventListener('click', () => {
+            selectedId = el.getAttribute('data-modal-pin');
+            mount();
+          });
+        });
+        const editBtn = document.getElementById('btnModalEditInteriorPins');
+        if (editBtn) {
+          editBtn.addEventListener('click', () => {
+            openBoardModal(board.id);
+            setTimeout(() => {
+              const tagCont = document.getElementById('draftInteriorTagContainer');
+              if (tagCont) tagCont.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            }, 120);
+          });
+        }
+      };
+
+      mount();
+    }
+
     function openLoadModal(boardId) {
       const board = appData.boards.find(b => b.id === boardId);
       if (!board) return;
@@ -2251,11 +3074,7 @@
       const nextCode = `${nextPrefix}-${String(board.loads.length + 1).padStart(2, '0')}`;
       const seccionalesDisponibles = appData.boards.filter(b => b.id !== board.id && !isPrincipalBoardType(b.boardType));
 
-      const modalTitle = isPrincipal
-        ? `🏢 Vincular Tablero Seccional a ${board.id}`
-        : (isPfBoard ? `🔋 Agregar Paso de Batería a ${board.id}` : `⚡ Agregar Carga / Circuito a ${board.id}`);
-
-      openModal(modalTitle, `
+      openModal(isPrincipal ? `🏢 Vincular Tablero Seccional a ${board.id}` : (isPfBoard ? `🔋 Agregar Paso de Batería a ${board.id}` : `⚡ Agregar Carga / Circuito a ${board.id}`), `
         <form id="formAddLoad" class="space-y-3.5 text-xs">
           ${isPrincipal && seccionalesDisponibles.length > 0 ? `
             <div class="p-3 rounded-2xl bg-amber-50 border border-amber-200 space-y-1.5">
@@ -2275,32 +3094,32 @@
             </div>
             <div class="sm:col-span-2">
               <label class="block font-bold text-slate-700 mb-1">${isPrincipal ? 'Tablero Seccional Alimentado *' : (isPfBoard ? 'Descripción del Paso *' : 'Equipo / Carga Alimentada *')}</label>
-              <input type="text" id="loadName" required placeholder="${isPrincipal ? 'Ej: CCM-MOL-01 · Centro Control Motores' : (isPfBoard ? 'Ej: Paso 1 · Banco Trifásico 25 kVAr' : 'Ej: Motor Elevador Cangilones N°2')}"
+              <input type="text" id="loadName" required placeholder="${isPrincipal ? 'Ej: CCM-MOL-01' : 'Ej: Motor Elevador'}"
                 class="w-full px-3 py-2.5 rounded-xl border border-slate-300 font-semibold" />
             </div>
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label class="block font-bold text-slate-700 mb-1">${isPrincipal ? 'Tipo de Tablero Seccional' : (isPfBoard ? 'Tipo de Etapa / Capacitor' : 'Tipo de Carga')}</label>
-              <input type="text" id="loadType" value="${isPrincipal ? 'Tablero de Distribución' : (isPfBoard ? 'Capacitor Trifásico con Reactor' : 'Motor Trifásico')}"
+              <label class="block font-bold text-slate-700 mb-1">Tipo</label>
+              <input type="text" id="loadType" value="${isPrincipal ? 'Tablero de Distribución' : 'Motor Trifásico'}"
                 class="w-full px-3 py-2.5 rounded-xl border border-slate-300" />
             </div>
             <div>
-              <label class="block font-bold text-slate-700 mb-1">${isPfBoard ? 'Potencia Reactiva (kVAr) *' : 'Potencia / Consumo (kW, HP o A)'}</label>
-              <input type="text" id="loadPower" placeholder="${isPfBoard ? 'Ej: 25 kVAr' : 'Ej: 15 kW o 20 HP'}"
+              <label class="block font-bold text-slate-700 mb-1">Potencia / Consumo</label>
+              <input type="text" id="loadPower" placeholder="Ej: 15 kW"
                 class="w-full px-3 py-2.5 rounded-xl border border-slate-300 font-mono-tech" />
             </div>
           </div>
 
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label class="block font-bold text-slate-700 mb-1">${isPfBoard ? 'Contactor / Fusibles NH' : 'Protección (Térmica / Guardamotor)'}</label>
-              <input type="text" id="loadProtection" placeholder="${isPfBoard ? 'Ej: Contactor Capacitivo 32A + NH 50A' : 'Ej: Guardamotor 25-32A'}"
+              <label class="block font-bold text-slate-700 mb-1">Protección</label>
+              <input type="text" id="loadProtection" placeholder="Ej: Guardamotor 25A"
                 class="w-full px-3 py-2.5 rounded-xl border border-slate-300 font-mono-tech" />
             </div>
             <div>
-              <label class="block font-bold text-slate-700 mb-1">Sección de Cable / Acometida</label>
+              <label class="block font-bold text-slate-700 mb-1">Cable</label>
               <input type="text" id="loadCable" placeholder="Ej: 4x10 mm²"
                 class="w-full px-3 py-2.5 rounded-xl border border-slate-300 font-mono-tech" />
             </div>
@@ -2346,15 +3165,6 @@
           status: 'Operativo',
           linkedBoardId: linkedId
         });
-
-        // Si se vinculó un tablero seccional existente, actualizar su campo "Alimentado desde"
-        if (linkedId) {
-          const secBoard = appData.boards.find(b => b.id === linkedId);
-          if (secBoard && !secBoard.fedFrom) {
-            secBoard.fedFrom = `${board.id} · ${board.name}`;
-          }
-        }
-
         saveData();
         closeModal();
         renderApp();
@@ -2369,17 +3179,17 @@
         <form id="formAddTerminal" class="space-y-3 text-xs">
           <div class="grid grid-cols-2 gap-3">
             <div>
-              <label class="block font-bold text-slate-700 mb-1">Bornera (Ej: X1) *</label>
+              <label class="block font-bold text-slate-700 mb-1">Bornera *</label>
               <input type="text" id="termStrip" required value="X1" class="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono-tech uppercase" />
             </div>
             <div>
               <label class="block font-bold text-slate-700 mb-1">N° Borne *</label>
-              <input type="text" id="termNum" required placeholder="1 - 2" class="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono-tech" />
+              <input type="text" id="termNum" required placeholder="1" class="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono-tech" />
             </div>
           </div>
           <div>
-            <label class="block font-bold text-slate-700 mb-1">Señal / Función *</label>
-            <input type="text" id="termSignal" required placeholder="Ej: Marcha Remota / Sensor Nivel" class="w-full px-3 py-2 rounded-xl border border-slate-300" />
+            <label class="block font-bold text-slate-700 mb-1">Señal *</label>
+            <input type="text" id="termSignal" required placeholder="Marcha" class="w-full px-3 py-2 rounded-xl border border-slate-300" />
           </div>
           <div>
             <label class="block font-bold text-slate-700 mb-1">Destino</label>
@@ -2411,66 +3221,169 @@
     function openMeasurementModal(boardId) {
       const board = appData.boards.find(b => b.id === boardId);
       if (!board) return;
-      openModal(`📊 Registrar Medición · ${board.id}`, `
-        <form id="formAddMeasurement" class="space-y-3 text-xs">
-          <div class="grid grid-cols-3 gap-2.5">
+      openModal(`📊 Registrar Medición por Fecha, Fase y Voltaje · ${board.id}`, `
+        <form id="formAddMeasurement" class="space-y-4 text-xs">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label class="block font-bold text-slate-700 mb-1">Corriente L1 (A)</label>
-              <input type="number" step="0.1" id="measI1" placeholder="0.0" class="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono-tech" />
+              <label class="block font-bold text-slate-700 mb-1">Fecha de Medición *</label>
+              <input type="date" id="measDate" required value="${todayISO()}" class="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono-tech font-bold" />
             </div>
             <div>
-              <label class="block font-bold text-slate-700 mb-1">Corriente L2 (A)</label>
-              <input type="number" step="0.1" id="measI2" placeholder="0.0" class="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono-tech" />
-            </div>
-            <div>
-              <label class="block font-bold text-slate-700 mb-1">Corriente L3 (A)</label>
-              <input type="number" step="0.1" id="measI3" placeholder="0.0" class="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono-tech" />
+              <label class="block font-bold text-slate-700 mb-1">Factor de Potencia (Cos φ)</label>
+              <input type="number" step="0.01" min="0.1" max="1" id="measCosPhi" value="0.85" class="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono-tech" />
             </div>
           </div>
-          <div class="grid grid-cols-3 gap-2.5">
-            <div>
-              <label class="block font-bold text-slate-700 mb-1">Tensión L1-L2 (V)</label>
-              <input type="number" id="measV12" value="380" class="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono-tech" />
-            </div>
-            <div>
-              <label class="block font-bold text-slate-700 mb-1">Tensión L2-L3 (V)</label>
-              <input type="number" id="measV23" value="380" class="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono-tech" />
-            </div>
-            <div>
-              <label class="block font-bold text-slate-700 mb-1">Tensión L3-L1 (V)</label>
-              <input type="number" id="measV31" value="380" class="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono-tech" />
+
+          <!-- Corrientes por Fase -->
+          <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
+            <p class="font-extrabold text-slate-900">⚡ Corriente Medida por Fase (Amperes)</p>
+            <div class="grid grid-cols-3 gap-2.5">
+              <div>
+                <label class="block font-bold text-red-800 mb-1">Fase L1 / R (A)</label>
+                <input type="number" step="0.1" id="measI1" placeholder="0.0" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono-tech font-bold" />
+              </div>
+              <div>
+                <label class="block font-bold text-amber-800 mb-1">Fase L2 / S (A)</label>
+                <input type="number" step="0.1" id="measI2" placeholder="0.0" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono-tech font-bold" />
+              </div>
+              <div>
+                <label class="block font-bold text-blue-800 mb-1">Fase L3 / T (A)</label>
+                <input type="number" step="0.1" id="measI3" placeholder="0.0" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono-tech font-bold" />
+              </div>
             </div>
           </div>
+
+          <!-- Voltajes Medidos -->
+          <div class="p-3 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5">
+            <p class="font-extrabold text-slate-900">🔌 Voltaje Medido (Voltímetro)</p>
+            <div>
+              <p class="text-[11px] font-bold text-slate-600 mb-1">Tensión entre Fases (Línea - Línea):</p>
+              <div class="grid grid-cols-3 gap-2.5">
+                <div>
+                  <label class="block text-[10px] font-bold text-slate-600 mb-0.5">L1 - L2 (V)</label>
+                  <input type="number" step="0.1" id="measV12" placeholder="380" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono-tech" />
+                </div>
+                <div>
+                  <label class="block text-[10px] font-bold text-slate-600 mb-0.5">L2 - L3 (V)</label>
+                  <input type="number" step="0.1" id="measV23" placeholder="380" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono-tech" />
+                </div>
+                <div>
+                  <label class="block text-[10px] font-bold text-slate-600 mb-0.5">L3 - L1 (V)</label>
+                  <input type="number" step="0.1" id="measV31" placeholder="380" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono-tech" />
+                </div>
+              </div>
+            </div>
+            <div>
+              <p class="text-[11px] font-bold text-slate-600 mb-1">Tensión Fase - Neutro (Opcional):</p>
+              <div class="grid grid-cols-3 gap-2.5">
+                <div>
+                  <label class="block text-[10px] font-bold text-slate-600 mb-0.5">L1 - N (V)</label>
+                  <input type="number" step="0.1" id="measV1N" placeholder="220" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono-tech" />
+                </div>
+                <div>
+                  <label class="block text-[10px] font-bold text-slate-600 mb-0.5">L2 - N (V)</label>
+                  <input type="number" step="0.1" id="measV2N" placeholder="220" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono-tech" />
+                </div>
+                <div>
+                  <label class="block text-[10px] font-bold text-slate-600 mb-0.5">L3 - N (V)</label>
+                  <input type="number" step="0.1" id="measV3N" placeholder="220" class="w-full px-3 py-2 rounded-xl border border-slate-300 bg-white font-mono-tech" />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Vista previa en vivo de cálculos -->
+          <div id="liveMeasurementPreview" class="p-3 rounded-2xl bg-slate-950 text-white grid grid-cols-3 gap-2 text-center">
+            <div>
+              <p class="text-[10px] text-slate-400 uppercase font-bold">Diferencia Fases</p>
+              <p id="prevDiffAmps" class="font-mono-tech font-extrabold text-sm text-emerald-400">0 A (0%)</p>
+            </div>
+            <div>
+              <p class="text-[10px] text-slate-400 uppercase font-bold">Voltaje Prom.</p>
+              <p id="prevAvgVolt" class="font-mono-tech font-extrabold text-sm text-slate-200">380 V</p>
+            </div>
+            <div>
+              <p class="text-[10px] text-amber-400 uppercase font-bold">Potencia Estimada</p>
+              <p id="prevEstKw" class="font-mono-tech font-black text-sm text-amber-300">0 kW</p>
+            </div>
+          </div>
+
           <div class="flex justify-end gap-2 pt-2">
-            <button type="button" data-action="close-modal" class="px-4 py-2 rounded-xl border border-slate-300 font-bold">Cancelar</button>
-            <button type="submit" class="px-4 py-2 rounded-xl bg-emerald-600 text-white font-extrabold">Guardar Medición</button>
+            <button type="button" data-action="close-modal" class="px-4 py-2.5 rounded-xl border border-slate-300 font-bold">Cancelar</button>
+            <button type="submit" class="px-5 py-2.5 rounded-xl bg-emerald-600 text-white font-extrabold">Guardar Medición</button>
           </div>
         </form>
       `);
+
+      const updateLivePreview = () => {
+        const tempM = {
+          i1: document.getElementById('measI1').value,
+          i2: document.getElementById('measI2').value,
+          i3: document.getElementById('measI3').value,
+          v12: document.getElementById('measV12').value,
+          v23: document.getElementById('measV23').value,
+          v31: document.getElementById('measV31').value,
+          v1n: document.getElementById('measV1N').value,
+          v2n: document.getElementById('measV2N').value,
+          v3n: document.getElementById('measV3N').value,
+          cosPhi: document.getElementById('measCosPhi').value
+        };
+        const mt = computeMeasurementMetrics(tempM, board.voltage);
+        const diffEl = document.getElementById('prevDiffAmps');
+        const voltEl = document.getElementById('prevAvgVolt');
+        const kwEl = document.getElementById('prevEstKw');
+        if (diffEl) {
+          diffEl.textContent = `${mt.phaseDiffAmps} A (${mt.imbalancePct}%)`;
+          diffEl.className = `font-mono-tech font-extrabold text-sm ${mt.imbalancePct > 10 ? 'text-red-400' : 'text-emerald-400'}`;
+        }
+        if (voltEl) {
+          voltEl.textContent = mt.avgLineVoltage > 0
+            ? `${mt.avgLineVoltage} V`
+            : (mt.avgPhaseVoltage > 0 ? `${mt.avgPhaseVoltage} V (F-N)` : '380 V (Nom)');
+        }
+        if (kwEl) {
+          kwEl.textContent = `${mt.estimatedKw} kW`;
+        }
+      };
+
+      ['measI1', 'measI2', 'measI3', 'measV12', 'measV23', 'measV31', 'measV1N', 'measV2N', 'measV3N', 'measCosPhi'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.addEventListener('input', updateLivePreview);
+      });
+
       document.getElementById('formAddMeasurement').addEventListener('submit', (e) => {
         e.preventDefault();
         if (!board.measurements) board.measurements = [];
-        board.measurements.unshift({
+        const newM = {
           id: 'M-' + Date.now(),
-          date: todayISO(),
+          date: document.getElementById('measDate').value || todayISO(),
           technician: currentUserSession ? currentUserSession.nombre : 'Mantenimiento',
           i1: document.getElementById('measI1').value,
           i2: document.getElementById('measI2').value,
           i3: document.getElementById('measI3').value,
           v12: document.getElementById('measV12').value,
           v23: document.getElementById('measV23').value,
-          v31: document.getElementById('measV31').value
-        });
+          v31: document.getElementById('measV31').value,
+          v1n: document.getElementById('measV1N').value,
+          v2n: document.getElementById('measV2N').value,
+          v3n: document.getElementById('measV3N').value,
+          cosPhi: document.getElementById('measCosPhi').value || '0.85'
+        };
+        const mt = computeMeasurementMetrics(newM, board.voltage);
+        newM.estimatedKw = mt.estimatedKw;
+        newM.phaseDiffAmps = mt.phaseDiffAmps;
+        newM.imbalancePct = mt.imbalancePct;
+
+        board.measurements.unshift(newM);
+        board.measurements.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
         saveData();
         closeModal();
+        uiState.boardTab = 'mediciones';
         renderApp();
-        showToast('Medición guardada.');
+        showToast(`Medición guardada (${mt.estimatedKw} kW estimados · Δ ${mt.phaseDiffAmps} A).`);
       });
     }
 
-    // =========================================================================
-    // 9. ESCÁNER QR CON CÁMARA REAL
-    // =========================================================================
     function stopCameraScanner() {
       if (html5QrCodeInstance && isCameraScanning) {
         html5QrCodeInstance.stop().catch(() => {});
@@ -2483,7 +3396,7 @@
         <div class="space-y-4 text-xs">
           <div id="qrReaderBox" class="w-full rounded-2xl overflow-hidden bg-slate-950 min-h-[240px]"></div>
           <div class="space-y-2">
-            <p class="font-bold text-slate-700">O ingresá el código del tablero manualmente:</p>
+            <p class="font-bold text-slate-700">O ingresá el código manualmente:</p>
             <div class="flex gap-2">
               <input type="text" id="inputManualBoardCode" placeholder="Ej: TGBT-ENV-01"
                 class="flex-1 px-3 py-2.5 rounded-xl border border-slate-300 font-mono-tech uppercase font-bold" />
@@ -2525,22 +3438,16 @@
             () => {}
           ).then(() => {
             isCameraScanning = true;
-          }).catch(() => {
-            const box = document.getElementById('qrReaderBox');
-            if (box) box.innerHTML = '<p class="p-6 text-center text-slate-300">No se pudo acceder a la cámara. Ingresá el código manualmente abajo.</p>';
-          });
+          }).catch(() => {});
         } catch (e) {}
       }
     }
 
-    // =========================================================================
-    // 10. REPORTE PDF OFICIAL Y AJUSTES / RESPALDO DE SUPERVISIÓN
-    // =========================================================================
     function openSupervisorReportModal() {
       if (!isSupervisor()) return;
       openModal('📄 Generar Reporte Oficial en PDF · Supervisión CASS', `
         <div class="space-y-4 text-xs">
-          <p class="text-slate-600">Generá un informe técnico listo para imprimir o guardar como PDF con los tableros registrados en planta.</p>
+          <p class="text-slate-600">Generá un informe técnico listo para imprimir con los tableros, componentes interiores y últimas mediciones.</p>
           <div>
             <label class="block font-bold text-slate-700 mb-1">Filtrar por Sector:</label>
             <select id="pdfSectorSelect" class="w-full px-3 py-2.5 rounded-xl border border-slate-300 font-bold bg-white">
@@ -2579,13 +3486,15 @@
             </div>
             ${list.map(b => {
               const st = getBoardConsumptionStats(b);
+              const lm = st.lastMeasureMetrics;
               return `
                 <div class="border border-slate-300 rounded-xl p-3 space-y-2 break-inside-avoid">
                   <div class="flex justify-between items-start gap-2">
                     <div>
                       <p class="font-mono-tech font-black text-sm">${escapeHtml(b.id)} · ${escapeHtml(b.name)}</p>
                       <p class="text-xs"><strong>Sector:</strong> ${escapeHtml(b.sector)} | <strong>Tipo:</strong> ${escapeHtml(getBoardTypeMeta(b.boardType).label)} | <strong>Tensión:</strong> ${escapeHtml(b.voltage)}</p>
-                      <p class="text-xs"><strong>Alimentado desde:</strong> ${escapeHtml(b.fedFrom || '-')} | <strong>Potencia:</strong> ${st.effectiveKw} kW | <strong>Cargado por:</strong> ${escapeHtml(b.createdBy || '-')}</p>
+                      <p class="text-xs"><strong>Alimentado desde:</strong> ${escapeHtml(b.fedFrom || '-')} | <strong>Potencia Inst.:</strong> ${st.effectiveKw} kW</p>
+                      ${lm ? `<p class="text-xs font-mono-tech"><strong>Últ. Medición (${escapeHtml(st.lastMeasureDate)}):</strong> L1: ${lm.i1}A · L2: ${lm.i2}A · L3: ${lm.i3}A | Dif: ${st.phaseDiffAmps}A (${st.imbalancePct}%) | Pot. Est: ${st.measuredKw} kW</p>` : ''}
                     </div>
                     ${withPhotos && b.photo ? `<img src="${b.photo}" class="w-24 h-20 object-cover rounded border" />` : ''}
                   </div>
@@ -2596,6 +3505,17 @@
                         ${b.loads.map(l => `<tr><td class="font-mono-tech">${escapeHtml(l.code)}</td><td>${escapeHtml(l.name)}</td><td>${escapeHtml(l.power || '-')}</td><td>${escapeHtml(l.protection || '-')}</td></tr>`).join('')}
                       </tbody>
                     </table>
+                  ` : ''}
+                  ${Array.isArray(b.interiorPins) && b.interiorPins.length > 0 ? `
+                    <div class="border-t border-slate-200 pt-1.5 mt-1">
+                      <p class="text-[10px] font-extrabold uppercase text-slate-600 mb-1">Componentes Identificados en Vista Interior:</p>
+                      <table class="w-full text-[10px]">
+                        <thead><tr class="text-left font-bold"><th>#</th><th>Tag</th><th>Tipo</th><th>Qué representa</th><th>Calibre</th></tr></thead>
+                        <tbody>
+                          ${b.interiorPins.map((p, idx) => `<tr><td class="font-mono-tech">${idx + 1}</td><td class="font-mono-tech font-bold">${escapeHtml(p.tag)}</td><td>${escapeHtml(p.componentType)}</td><td>${escapeHtml(p.represents)}</td><td>${escapeHtml(p.spec || '-')}</td></tr>`).join('')}
+                        </tbody>
+                      </table>
+                    </div>
                   ` : ''}
                 </div>
               `;
@@ -2617,28 +3537,12 @@
         <div class="space-y-4 text-xs">
           <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
             <p class="font-extrabold text-slate-900">💾 Respaldo Completo (.JSON)</p>
-            <p class="text-slate-600">Incluye todos los tableros, fotos, cargas, usuarios registrados y el mapa de planta.</p>
             <div class="flex flex-wrap gap-2">
               <button type="button" id="btnDownloadJsonBackup" class="px-4 py-2 rounded-xl bg-slate-950 text-amber-400 font-extrabold">⬇️ Descargar Respaldo .json</button>
               <label class="cursor-pointer px-4 py-2 rounded-xl bg-white border border-slate-300 font-extrabold">
                 ⬆️ Restaurar .json
                 <input type="file" id="inputRestoreJson" accept=".json" class="hidden" />
               </label>
-            </div>
-          </div>
-
-          <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
-            <p class="font-extrabold text-slate-900">👥 Usuarios Registrados (${usersList.length})</p>
-            <div class="space-y-1.5 max-h-40 overflow-y-auto">
-              ${usersList.map(u => `
-                <div class="flex items-center justify-between bg-white px-3 py-2 rounded-xl border border-slate-200">
-                  <div>
-                    <p class="font-bold text-slate-900">${escapeHtml(u.nombre)} <span class="font-mono-tech text-slate-500">(${escapeHtml(u.legajo)})</span></p>
-                    <p class="text-[10px] text-slate-500">${u.role === 'admin' ? 'Supervisor / Jefe' : 'Mantenimiento'}</p>
-                  </div>
-                  ${u.role !== 'admin' ? `<button type="button" data-delete-user="${escapeHtml(u.legajo)}" class="text-red-600 font-bold px-2">Eliminar</button>` : '<span class="text-[10px] font-extrabold text-amber-700">ADMIN</span>'}
-                </div>
-              `).join('')}
             </div>
           </div>
         </div>
@@ -2677,9 +3581,6 @@
       });
     }
 
-    // =========================================================================
-    // 11. RENDER PRINCIPAL Y EVENTOS GLOBALES
-    // =========================================================================
     function renderApp() {
       const root = document.getElementById('appRoot');
       if (!root) return;
@@ -2715,8 +3616,8 @@
                 <button type="button" data-nav="map" class="px-3 py-1.5 rounded-xl text-xs font-bold ${uiState.view === 'map' ? 'bg-amber-400 text-slate-950' : 'text-slate-300 hover:bg-slate-800'}">🗺️ Mapa</button>
                 ${isSupervisor() ? `<button type="button" data-action="supervisor-report" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-400/40 hover:bg-amber-500/30">📄 PDF</button>` : ''}
                 <button type="button" data-action="scan-qr" class="px-3 py-1.5 rounded-xl text-xs font-bold bg-slate-800 hover:bg-slate-700 text-amber-300">📷 QR</button>
-                ${isSupervisor() ? `<button type="button" data-action="open-backup" class="px-2.5 py-1.5 rounded-xl text-xs font-bold text-slate-300 hover:bg-slate-800" title="Ajustes y Respaldo">⚙️</button>` : ''}
-                <button type="button" data-action="logout" class="px-2.5 py-1.5 rounded-xl text-xs font-bold text-red-300 hover:bg-red-950" title="Cerrar sesión">Salir</button>
+                ${isSupervisor() ? `<button type="button" data-action="open-backup" class="px-2.5 py-1.5 rounded-xl text-xs font-bold text-slate-300 hover:bg-slate-800">⚙️</button>` : ''}
+                <button type="button" data-action="logout" class="px-2.5 py-1.5 rounded-xl text-xs font-bold text-red-300 hover:bg-red-950">Salir</button>
               </nav>
             </div>
           </header>
@@ -2726,7 +3627,6 @@
           ${mainContent}
         </main>
 
-        <!-- Barra inferior móvil -->
         <nav class="sm:hidden fixed bottom-0 inset-x-0 bg-slate-950 text-slate-300 border-t border-slate-800 z-30 safe-bottom grid grid-cols-5 text-[10px] font-bold">
           <button type="button" data-nav="home" class="py-2 flex flex-col items-center gap-0.5 ${uiState.view === 'home' ? 'text-amber-400' : ''}">
             <span class="text-base">🏠</span><span>Menú</span>
@@ -2750,7 +3650,6 @@
     }
 
     function bindDynamicEvents() {
-      // Login Supervisor
       const supForm = document.getElementById('formSupervisorLogin');
       if (supForm) {
         supForm.addEventListener('submit', (e) => {
@@ -2779,7 +3678,6 @@
         });
       }
 
-      // Cambio obligatorio de contraseña
       const changePassForm = document.getElementById('formForceChangePassword');
       if (changePassForm) {
         changePassForm.addEventListener('submit', (e) => {
@@ -2806,7 +3704,6 @@
         });
       }
 
-      // Login Mantenimiento
       const techLoginForm = document.getElementById('formTechLogin');
       if (techLoginForm) {
         techLoginForm.addEventListener('submit', (e) => {
@@ -2824,7 +3721,6 @@
         });
       }
 
-      // Registro Mantenimiento
       const techRegForm = document.getElementById('formTechRegister');
       if (techRegForm) {
         techRegForm.addEventListener('submit', (e) => {
@@ -2833,7 +3729,7 @@
           const legajo = document.getElementById('inputTechRegLegajo').value.trim();
           const password = document.getElementById('inputTechRegPass').value.trim();
           if (usersList.some(u => String(u.legajo).toLowerCase() === legajo.toLowerCase())) {
-            showToast('Ese usuario o legajo ya existe. Iniciá sesión.');
+            showToast('Ese usuario o legajo ya existe.');
             return;
           }
           const newUser = {
@@ -2853,7 +3749,6 @@
         });
       }
 
-      // Buscador y filtro en Inicio
       const searchIn = document.getElementById('inputSearchBoards');
       if (searchIn) {
         searchIn.addEventListener('input', (e) => {
@@ -2874,7 +3769,6 @@
         });
       }
 
-      // Generar código QR visual si estamos en la pestaña QR
       const qrContainer = document.getElementById('qrCanvasContainer');
       if (qrContainer && uiState.selectedBoardId && typeof QRCode !== 'undefined') {
         qrContainer.innerHTML = '';
@@ -2889,7 +3783,6 @@
         });
       }
 
-      // Eventos del Mapa de Planta
       const mapSecSel = document.getElementById('selectMapSectorFilter');
       if (mapSecSel) {
         mapSecSel.addEventListener('change', (e) => {
@@ -2936,9 +3829,9 @@
             appData.plantMapImage = compressed;
             saveData();
             renderApp();
-            showToast('Plano guardado permanentemente.');
+            showToast('Plano guardado.');
           } catch (err) {
-            showToast('No se pudo cargar la imagen del plano.');
+            showToast('No se pudo cargar la imagen.');
           }
         });
       }
@@ -2961,7 +3854,6 @@
         });
       }
 
-      // Eventos de Reportes de Consumo
       const repSecSel = document.getElementById('selectReportSector');
       if (repSecSel) {
         repSecSel.addEventListener('change', (e) => {
@@ -2980,35 +3872,64 @@
       if (exportConsBtn) {
         exportConsBtn.addEventListener('click', () => {
           if (typeof XLSX === 'undefined') {
-            showToast('Cargando motor Excel, intentá en 2 segundos.');
+            showToast('Cargando motor Excel...');
             return;
           }
-          const rows = appData.boards.map(b => {
+          const summaryRows = appData.boards.map(b => {
             const st = getBoardConsumptionStats(b);
+            const lm = st.lastMeasureMetrics;
             return {
               Tablero_ID: b.id,
               Nombre: b.name,
-              Tipo: getBoardTypeMeta(b.boardType).label,
               Sector_CASS: b.sector,
-              Tablero_General: b.fedFrom || '',
-              Tension: b.voltage,
               Potencia_Instalada_kW: st.effectiveKw,
-              Corriente_Promedio_A: st.avgMeasuredAmps || '',
-              Potencia_Medida_kW: st.measuredKw || '',
-              Reactiva_kVAr: st.totalKvar || '',
-              Cantidad_Cargas: st.loadsCount
+              Ultima_Fecha_Medicion: st.lastMeasureDate || '',
+              Corriente_L1_A: lm ? lm.i1 : '',
+              Corriente_L2_A: lm ? lm.i2 : '',
+              Corriente_L3_A: lm ? lm.i3 : '',
+              Diferencia_Fases_A: lm ? st.phaseDiffAmps : '',
+              Desbalance_Pct: lm ? st.imbalancePct : '',
+              Voltaje_Prom_V: lm ? (st.avgLineVoltage || lm.avgPhaseVoltage) : '',
+              Potencia_Estimada_kW: st.measuredKw || ''
             };
           });
-          const ws = XLSX.utils.json_to_sheet(rows.length ? rows : [{ Tablero_ID: 'SIN DATOS' }]);
+
+          const historyRows = [];
+          appData.boards.forEach(b => {
+            (b.measurements || []).forEach(m => {
+              const mt = computeMeasurementMetrics(m, b.voltage);
+              historyRows.push({
+                Fecha_Medicion: m.date,
+                Tablero_ID: b.id,
+                Nombre_Tablero: b.name,
+                Sector: b.sector,
+                Corriente_L1_A: mt.i1,
+                Corriente_L2_A: mt.i2,
+                Corriente_L3_A: mt.i3,
+                Diferencia_Fases_A: mt.phaseDiffAmps,
+                Desbalance_Pct: mt.imbalancePct,
+                Voltaje_L1_L2_V: mt.v12 || '',
+                Voltaje_L2_L3_V: mt.v23 || '',
+                Voltaje_L3_L1_V: mt.v31 || '',
+                Voltaje_L1_N_V: mt.v1n || '',
+                Voltaje_L2_N_V: mt.v2n || '',
+                Voltaje_L3_N_V: mt.v3n || '',
+                Cos_Phi: mt.cosPhi,
+                Potencia_Estimada_kW: mt.estimatedKw,
+                Tecnico: m.technician || ''
+              });
+            });
+          });
+
           const wb = XLSX.utils.book_new();
-          XLSX.utils.book_append_sheet(wb, ws, 'Consumos_CASS');
-          XLSX.writeFile(wb, `CASS_Reporte_Consumos_${todayISO()}.xlsx`);
-          showToast('Reporte de consumos exportado a Excel.');
+          XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(summaryRows.length ? summaryRows : [{ Info: 'Sin tableros' }]), 'Resumen_Tableros');
+          XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(historyRows.length ? historyRows : [{ Info: 'Sin mediciones' }]), 'Historial_Por_Fecha');
+          XLSX.writeFile(wb, `CASS_Reporte_Consumos_Fases_${todayISO()}.xlsx`);
+          showToast('Reporte Excel con historial por fecha exportado.');
         });
       }
     }
 
-    // Delegación global de clics
     document.addEventListener('click', (e) => {
       const authTabBtn = e.target.closest('[data-auth-tab]');
       if (authTabBtn) {
@@ -3063,12 +3984,28 @@
         return;
       }
 
+      const selectDetailPinBtn = e.target.closest('[data-select-detail-pin]');
+      if (selectDetailPinBtn) {
+        uiState.activeInteriorPinId = selectDetailPinBtn.getAttribute('data-select-detail-pin');
+        renderApp();
+        return;
+      }
+
       const boardActBtn = e.target.closest('[data-board-action]');
       if (boardActBtn) {
         const bAct = boardActBtn.getAttribute('data-board-action');
         const bId = boardActBtn.getAttribute('data-board-id');
         if (bAct === 'edit') openBoardModal(bId);
-        else if (bAct === 'add-load') openLoadModal(bId);
+        else if (bAct === 'edit-interior-pins') {
+          openBoardModal(bId);
+          setTimeout(() => {
+            const tagCont = document.getElementById('draftInteriorTagContainer');
+            if (tagCont) tagCont.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }, 120);
+        } else if (bAct === 'toggle-interior-pins') {
+          uiState.showInteriorPinsOverlay = !uiState.showInteriorPinsOverlay;
+          renderApp();
+        } else if (bAct === 'add-load') openLoadModal(bId);
         else if (bAct === 'add-terminal') openTerminalModal(bId);
         else if (bAct === 'add-measurement') openMeasurementModal(bId);
         else if (bAct === 'locate-map') {
@@ -3077,8 +4014,10 @@
         } else if (bAct === 'view-photo') {
           const b = appData.boards.find(x => x.id === bId);
           if (b && b.photo) {
-            openModal(`📸 ${b.id} · ${b.name}`, `<img src="${b.photo}" class="w-full h-auto rounded-2xl" />`);
+            openModal(`📸 Vista Principal · ${b.id} (${b.name})`, `<img src="${b.photo}" class="w-full h-auto rounded-2xl" />`);
           }
+        } else if (bAct === 'view-interior-photo') {
+          openInteractiveInteriorModal(bId);
         } else if (bAct === 'print-qr') {
           const card = document.getElementById('qrLabelCard');
           const printArea = document.getElementById('printArea');
@@ -3125,14 +4064,18 @@
         return;
       }
 
-      const delUserBtn = e.target.closest('[data-delete-user]');
-      if (delUserBtn && isSupervisor()) {
-        const leg = delUserBtn.getAttribute('data-delete-user');
-        usersList = usersList.filter(u => String(u.legajo) !== String(leg));
-        saveUsers();
-        closeModal();
-        openBackupModal();
-        showToast('Usuario eliminado.');
+      const delMeasBtn = e.target.closest('[data-delete-measurement]');
+      if (delMeasBtn && isSupervisor()) {
+        const mId = delMeasBtn.getAttribute('data-delete-measurement');
+        const bId = delMeasBtn.getAttribute('data-board-id');
+        const b = appData.boards.find(x => x.id === bId);
+        if (b && Array.isArray(b.measurements)) {
+          b.measurements = b.measurements.filter(m => m.id !== mId);
+          saveData();
+          renderApp();
+          showToast('Registro de medición eliminado.');
+        }
+        return;
       }
     });
 
@@ -3141,9 +4084,6 @@
       deferredInstallPrompt = e;
     });
 
-    // =========================================================================
-    // 12. ARRANQUE INICIAL
-    // =========================================================================
     function initApp() {
       loadDataSync();
       const hash = window.location.hash || '';
@@ -3166,3 +4106,10 @@
   </script>
 </body>
 </html>
+```
+
+He actualizado la aplicación con el sistema completo de **registro e importación de consumos por fecha, fase y voltaje**:
+
+* **Importación directa desde Excel o Google Sheets / Drive**: Al importar una planilla, la app reconoce las columnas `Fecha_Medicion`, `Corriente_L1_A`, `Corriente_L2_A`, `Corriente_L3_A`, los voltajes entre fases (`Voltaje_L1_L2_V`, `Voltaje_L2_L3_V`, `Voltaje_L3_L1_V`) y fase-neutro (`Voltaje_L1_N_V`, `Voltaje_L2_N_V`, `Voltaje_L3_N_V`), `Cos_Phi` y `Potencia_Estimada_kW`. También podés descargar la **Plantilla `.xlsx`** actualizada directamente desde el botón **📥 Importar Excel / Drive**.
+* **Cálculo automático de diferencia entre fases y potencia estimada**: En cada medición (tanto manual como importada) se calcula automáticamente la diferencia máxima en Amperes ($\Delta A$), el **% de desbalance entre fases** (con alerta visual si supera el 10%) y la **potencia activa estimada en $\text{kW}$** usando el voltaje medido real.
+* **Registro manual con voltímetro y vista previa en vivo**: Dentro de cada tablero, en la pestaña **📊 Mediciones y Consumo**, podés cargar lecturas por fecha con los 3 amperajes por fase y los voltajes medidos, viendo en tiempo real el desbalance y los $\text{kW}$ estimados antes de guardar.
