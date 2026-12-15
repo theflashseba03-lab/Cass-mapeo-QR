@@ -38,18 +38,6 @@
     .safe-bottom {
       padding-bottom: env(safe-area-inset-bottom, 0px);
     }
-    @page {
-      size: A4 portrait;
-      margin: 10mm;
-    }
-    @page mapLandscapePage {
-      size: A4 landscape;
-      margin: 8mm;
-    }
-    @page mapPortraitTablePage {
-      size: A4 portrait;
-      margin: 10mm;
-    }
     @media print {
       body * {
         visibility: hidden;
@@ -63,22 +51,8 @@
         top: 0;
         width: 100%;
         background: #ffffff;
-        padding: 0;
+        padding: 12px;
         z-index: 99999;
-      }
-      .print-page-map-landscape {
-        page: mapLandscapePage;
-        break-after: page;
-        page-break-after: always;
-        width: 100%;
-        box-sizing: border-box;
-      }
-      .print-page-table-portrait {
-        page: mapPortraitTablePage;
-        break-before: page;
-        page-break-before: always;
-        width: 100%;
-        box-sizing: border-box;
       }
     }
   </style>
@@ -109,7 +83,7 @@
 
   <script>
     // =========================================================================
-    // 0. MANIFEST PWA INTEGRADO
+    // 0. MANIFEST DINÁMICO Y SERVICE WORKER OFFLINE INTEGRADO (SINGLE-FILE)
     // =========================================================================
     (function setupEmbeddedPwa() {
       try {
@@ -137,15 +111,21 @@
         manifestLink.href = URL.createObjectURL(manifestBlob);
         document.head.appendChild(manifestLink);
       } catch (e) {}
+
+      if ('serviceWorker' in navigator && (window.location.protocol === 'https:' || window.location.hostname === 'localhost')) {
+        window.addEventListener('load', () => {
+          navigator.serviceWorker.register('./sw.js').catch(() => {});
+        });
+      }
     })();
 
     // =========================================================================
     // 1. CONSTANTES Y CATÁLOGOS OFICIALES DE CASS
     // =========================================================================
-    const STORAGE_KEY_DATA = 'cass_mapeo_electrico_v4';
-    const STORAGE_KEY_USERS = 'cass_mapeo_users_v4';
-    const STORAGE_KEY_SESSION = 'cass_mapeo_session_v4';
-    const IDB_NAME = 'cass_mapeo_idb_v4';
+    const STORAGE_KEY_DATA = 'cass_mapeo_electrico_v3';
+    const STORAGE_KEY_USERS = 'cass_mapeo_users_v3';
+    const STORAGE_KEY_SESSION = 'cass_mapeo_session_v3';
+    const IDB_NAME = 'cass_mapeo_idb_v3';
     const IDB_STORE = 'kv_store';
 
     const TGBT_LINE_PALETTE = [
@@ -312,6 +292,7 @@
       draftSchematicDoc: '',
       draftInteriorPhotos: [],
       draftActiveInteriorPhotoIdx: 0,
+      draftEditingPinId: null,
       draftPendingPinPos: null,
       activeDetailInteriorIdx: 0,
       activeInteriorPinId: null,
@@ -330,6 +311,21 @@
     // =========================================================================
     // 3. UTILIDADES GENERALES, SEGURIDAD SHA-256 Y CÁLCULOS ELÉCTRICOS
     // =========================================================================
+    function formatExcelOrTextDate(val) {
+      if (val === undefined || val === null || val === '') {
+        return new Date().toISOString().slice(0, 10);
+      }
+      const numVal = typeof val === 'number' ? val : (/^\d{5}(?:\.\d+)?$/.test(String(val).trim()) ? Number(String(val).trim()) : NaN);
+      if (!isNaN(numVal) && numVal > 20000 && numVal < 100000) {
+        const d = new Date(Math.round((numVal - 25569) * 86400 * 1000));
+        if (!isNaN(d.getTime())) return d.toISOString().slice(0, 10);
+      }
+      const s = String(val).trim();
+      const dmy = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
+      if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+      return s.slice(0, 10);
+    }
+
     function escapeHtml(value) {
       return String(value ?? '')
         .replace(/&/g, '&amp;')
@@ -371,12 +367,7 @@
     function isPrincipalBoard(board) {
       if (!board) return false;
       const tInfo = getBoardTypeInfo(board.boardType);
-      return Boolean(
-        tInfo.isPrincipal ||
-        board.boardType === 'tgbt' ||
-        String(board.id || '').toUpperCase().startsWith('TGBT') ||
-        String(board.id || '').toUpperCase().includes('-TAB-PRINCIPA')
-      );
+      return Boolean(tInfo.isPrincipal || board.boardType === 'tgbt' || String(board.id || '').toUpperCase().startsWith('TGBT'));
     }
 
     function getTgbtColorMap(boardsList) {
@@ -444,7 +435,7 @@
       const title = isGerencia ? '🏛️ Autorización de Gerencia Requerida' : '👔 Autorización de Supervisión Requerida';
       const badgeText = isGerencia ? 'NIVEL 2 · GERENCIA' : 'NIVEL 1 · SUPERVISIÓN';
       const hintText = isGerencia
-        ? 'Para exportar datos de consumo, reportes o tableros se requiere la clave de Gerencia (o Supervisión si aún no se definió).'
+        ? 'Para exportar datos de consumo, reportes o tableros se requiere la clave de Gerencia (o de Supervisión si aún no se definió).'
         : 'Para modificar o eliminar un tablero se requiere la contraseña de Supervisión.';
 
       const modalHtml = `
@@ -506,7 +497,7 @@
 
       if (idStr.includes('TMFC')) return 'mixto_fuerza_compensacion';
       if (idStr.includes('TCFP')) return 'factor_potencia';
-      if (idStr.startsWith('TGBT') || idStr.includes('-TAB-PRINCIPA')) return 'tgbt';
+      if (idStr.startsWith('TGBT')) return 'tgbt';
       if (idStr.includes('-CCM-') || idStr.startsWith('CCM')) return 'ccm';
       if (idStr.includes('-TA-') || idStr.startsWith('TA-')) return 'alumbrado';
       if (idStr.includes('-TF-') || idStr.startsWith('TF-')) return 'fuerza';
@@ -527,11 +518,9 @@
       if (!s) return CASS_SECTORS[0];
       const exact = CASS_SECTORS.find(sec => sec.toLowerCase() === s.toLowerCase());
       if (exact) return exact;
-      const cleanS = s.toLowerCase().replace(/\s+de\s+/g, ' ');
-      const partial = CASS_SECTORS.find(sec => {
-        const cleanSec = sec.toLowerCase().replace(/\s+de\s+/g, ' ');
-        return cleanSec === cleanS || cleanSec.includes(cleanS) || cleanS.includes(cleanSec);
-      });
+      const partial = CASS_SECTORS.find(sec =>
+        sec.toLowerCase().includes(s.toLowerCase()) || s.toLowerCase().includes(sec.toLowerCase())
+      );
       return partial || CASS_SECTORS[0];
     }
 
@@ -1099,529 +1088,22 @@
     }
 
     // =========================================================================
-    // 6. BASE INICIAL CASS PRECARGADA (36 TABLEROS Y CONSUMOS HISTÓRICOS)
+    // 6. PLANTILLA DE DATOS DE EJEMPLO INICIAL
     // =========================================================================
-    function buildPreloadedCassBoards() {
-      const rawBoards = [
-        { id: 'MOL-CCM-PRELIMPI-01', name: 'Prelimpieza zaranda', boardType: 'ccm', sector: 'Molino', voltage: '3x380V', est: 35.91, fedFrom: 'AVE-TAB-PRINCIPA-35', meas: [
-          ['2026-12-03', 0, 381.05, 'Molino REPROCESO'],
-          ['2026-12-02', 37.27, 380.19, 'Molino Pulido'],
-          ['2026-12-01', 36.56, 376.29, 'Molino Brillado | Molino Pulido'],
-          ['2026-11-30', 36.5, 380, 'Molino Pulido'],
-          ['2026-11-28', 36.5, 375.86, 'Molino Pulido'],
-          ['2026-11-27', 36.33, 374.12, 'Molino Pulido'],
-          ['2026-11-26', 0, 391.44, 'Molino REPROCESO'],
-          ['2026-11-25', 36.35, 374.99, 'Molino Pulido'],
-          ['2026-11-24', 18.77, 375.9, 'Molino Pulido | Molino REPROCESO'],
-          ['2026-11-21', 35.21, 378.6, 'Molino Pulido'],
-          ['2026-11-20', 35.27, 379.7, 'Molino Pulido'],
-          ['2026-11-19', 35.5, 379.1, 'Molino Pulido (Largo Ancho)'],
-          ['2026-11-18', 36.24, 381.7, 'Molino Pulido'],
-          ['2026-11-17', 36.46, 383.05, 'Molino Pulido'],
-          ['2026-11-16', 35.93, 382.98, 'Molino Pulido'],
-          ['2026-11-14', 36.96, 386.3, 'Molino Pulido'],
-          ['2026-11-13', 1.06, 380.5, 'Molino Repaso 1/2 grano'],
-          ['2026-11-12', 35.8, 383.73, 'Molino Brillado'],
-          ['2026-11-05', 36.33, 381.45, 'Molino Pulido Largo Ancho'],
-          ['2026-11-04', 36.02, 384.57, 'Molino solo pulido'],
-          ['2026-11-03', 35.27, 382.57, 'Molino solo pulido'],
-          ['2026-11-02', 0, 382.9, 'Molino (solo repaso 1/2 grano)'],
-          ['2026-10-31', 35.0, 385.1, 'Molino Brillado'],
-          ['2026-10-16', 34.0, 381.8, 'Molino solo pulido'],
-          ['2026-10-14', 32.0, 384.6, 'Molino solo pulido'],
-          ['2026-10-08', 36.0, 382.15, 'Molino solo pulido'],
-          ['2026-09-23', 36.0, 383.4, 'Solo Pulido molino']
-        ]},
-        { id: 'MOL-TD-AZUL4PUE-02', name: 'Azul 4 Puertas', boardType: 'distribucion', sector: 'Molino', voltage: '3x380V + N', est: 135.64, fedFrom: 'AVE-TAB-PRINCIPA-35', meas: [
-          ['2026-12-03', 58.83, 382.78, 'Molino REPROCESO'],
-          ['2026-12-02', 141.33, 382.78, 'Molino Pulido'],
-          ['2026-12-01', 139.87, 376.72, 'Molino Brillado | Molino Pulido'],
-          ['2026-11-30', 119.0, 380, 'Molino Pulido (Sin peladora 3)'],
-          ['2026-11-28', 122.97, 381.05, 'Molino Pulido (sin peladora 3)'],
-          ['2026-11-27', 142.87, 376.72, 'Molino Pulido'],
-          ['2026-11-26', 62.5, 393.45, 'Molino REPROCESO'],
-          ['2026-11-25', 139.13, 380, 'Molino Pulido'],
-          ['2026-11-24', 101.03, 380, 'Molino Pulido | Molino REPROCESO'],
-          ['2026-11-21', 138.13, 380, 'Molino Pulido'],
-          ['2026-11-20', 137.97, 380, 'Molino Pulido'],
-          ['2026-11-19', 138.49, 380, 'Molino Pulido (Largo Ancho)'],
-          ['2026-11-18', 139.6, 383.7, 'Molino Pulido'],
-          ['2026-11-17', 138.15, 383.6, 'Molino Pulido'],
-          ['2026-11-16', 132.06, 383.48, 'Molino Pulido'],
-          ['2026-11-14', 131.93, 383.6, 'Molino Pulido'],
-          ['2026-11-13', 55.9, 383.5, 'Molino Repaso 1/2 grano'],
-          ['2026-11-12', 133.9, 383.38, 'Molino Brillado'],
-          ['2026-11-06', 130.6, 383.9, 'Molino Brillado'],
-          ['2026-11-05', 94.12, 384.02, 'Molino parado en cambio de elaboracion | Molino Pulido Largo Ancho'],
-          ['2026-11-04', 135.54, 383.38, 'Molino solo pulido'],
-          ['2026-11-03', 133.25, 384.27, 'Molino solo pulido'],
-          ['2026-11-02', 53.97, 382.1, 'Molino (solo repaso 1/2 grano)'],
-          ['2026-10-31', 140.5, 383.4, 'Molino Brillado'],
-          ['2026-10-15', 138.0, 384.6, 'Molino solo pulido'],
-          ['2026-10-14', 134.0, 382.7, 'Molino solo pulido'],
-          ['2026-10-08', 137.0, 384.15, 'Molino solo pulido'],
-          ['2026-09-23', 136.0, 383.2, 'Solo Pulido molino']
-        ]},
-        { id: 'MOL-CCM-GRIS1PUE-03', name: 'Gris 1 puerta', boardType: 'ccm', sector: 'Molino', voltage: '3x380V', est: 36.83, fedFrom: 'AVE-TAB-PRINCIPA-35', meas: [
-          ['2026-12-03', 16.65, 387.1, 'Molino REPROCESO'],
-          ['2026-12-02', 38.16, 383.1, 'Molino Pulido'],
-          ['2026-12-01', 37.34, 378.1, 'Molino Brillado | Molino Pulido'],
-          ['2026-11-30', 36.8, 380, 'Molino Pulido'],
-          ['2026-11-28', 37.65, 381.3, 'Molino Pulido'],
-          ['2026-11-27', 37.61, 381.5, 'Molino Pulido'],
-          ['2026-11-26', 19.38, 394.0, 'Molino REPROCESO'],
-          ['2026-11-25', 37.11, 380.3, 'Molino Pulido'],
-          ['2026-11-24', 29.25, 381.04, 'Molino Pulido | Molino REPROCESO'],
-          ['2026-11-21', 36.75, 378.8, 'Molino Pulido'],
-          ['2026-11-20', 36.76, 379.9, 'Molino Pulido'],
-          ['2026-11-19', 37.03, 380, 'Molino Pulido Largo Ancho'],
-          ['2026-11-18', 37.35, 381.4, 'Molino Pulido'],
-          ['2026-11-17', 37.82, 383.15, 'Molino Pulido'],
-          ['2026-11-16', 36.89, 382.0, 'Molino Pulido'],
-          ['2026-11-14', 37.08, 384.75, 'Molino Pulido'],
-          ['2026-11-13', 20.79, 382.9, 'Molino Repaso 1/2 grano'],
-          ['2026-11-12', 36.38, 382.12, 'Molino Brillado'],
-          ['2026-11-06', 35.76, 382.5, 'Molino Brillado'],
-          ['2026-11-05', 27.52, 382.52, 'Molino parado en cambio de elaboracion | Molino Pulido Largo Ancho'],
-          ['2026-11-04', 36.84, 382.32, 'Molino solo pulido'],
-          ['2026-11-03', 36.41, 383.8, 'Molino solo pulido'],
-          ['2026-11-02', 20.4, 380.9, 'Molino (solo repaso 1/2 grano)'],
-          ['2026-10-31', 35.7, 382.35, 'Molino Brillado'],
-          ['2026-10-15', 36.0, 384.1, 'Molino solo pulido'],
-          ['2026-10-14', 35.5, 381.6, 'Molino solo pulido'],
-          ['2026-10-08', 37.0, 383.45, 'Molino solo pulido'],
-          ['2026-09-23', 37.0, 382.8, 'Solo Pulido molino']
-        ]},
-        { id: 'MOL-CCM-AZUL113-04', name: 'Azul N° 113', boardType: 'ccm', sector: 'Molino', voltage: '3x380V', est: 3.71, fedFrom: 'AVE-TAB-PRINCIPA-35', meas: [
-          ['2026-12-03', 4.05, 386.6, 'Molino REPROCESO'],
-          ['2026-12-02', 3.94, 383.75, 'Molino Pulido'],
-          ['2026-12-01', 4.0, 378.3, 'Molino Brillado | Molino Pulido'],
-          ['2026-11-30', 3.5, 380, 'Molino Pulido'],
-          ['2026-11-28', 3.94, 382.0, 'Molino Pulido'],
-          ['2026-11-27', 3.82, 382.6, 'Molino Pulido'],
-          ['2026-11-26', 3.89, 394.4, 'Molino REPROCESO'],
-          ['2026-11-25', 3.93, 380.3, 'Molino Pulido'],
-          ['2026-11-24', 3.92, 380.6, 'Molino Pulido | Molino REPROCESO'],
-          ['2026-11-21', 3.6, 379.6, 'Molino Pulido'],
-          ['2026-11-20', 3.79, 378.7, 'Molino Pulido'],
-          ['2026-11-19', 3.51, 378.1, 'Molino Pulido (Largo Ancho)'],
-          ['2026-11-18', 3.29, 381.2, 'Molino Pulido'],
-          ['2026-11-17', 3.54, 381.95, 'Molino Pulido'],
-          ['2026-11-16', 3.62, 383.35, 'Molino Pulido'],
-          ['2026-11-14', 3.6, 384.3, 'Molino Pulido'],
-          ['2026-11-12', 3.65, 382.4, 'Molino Brillado'],
-          ['2026-11-06', 3.51, 383.55, 'Molino Brillado'],
-          ['2026-11-05', 3.71, 381.7, 'Molino Pulido Largo Ancho'],
-          ['2026-11-04', 3.71, 383.45, 'Molino solo pulido'],
-          ['2026-11-03', 3.82, 382.3, 'Molino solo pulido'],
-          ['2026-11-02', 0.6, 383.75, 'Molino (solo repaso 1/2 grano)'],
-          ['2026-10-31', 4.6, 382.35, 'Molino Brillado'],
-          ['2026-10-15', 3.0, 384.1, 'Molino solo pulido'],
-          ['2026-10-14', 3.5, 381.9, 'Molino solo pulido'],
-          ['2026-10-08', 4.0, 383.4, 'Molino solo pulido'],
-          ['2026-09-23', 3.98, 382.6, 'Solo Pulido molino']
-        ]},
-        { id: 'MOL-CCM-AZUL112-05', name: 'Azul N° 112', boardType: 'ccm', sector: 'Molino', voltage: '3x380V', est: 10.48, fedFrom: 'AVE-TAB-PRINCIPA-35', meas: [
-          ['2026-12-03', 7.77, 388.2, 'Molino REPROCESO'],
-          ['2026-12-02', 10.81, 384.5, 'Molino Pulido'],
-          ['2026-12-01', 10.62, 379.2, 'Molino Brillado | Molino Pulido'],
-          ['2026-11-30', 10.5, 380, 'Molino Pulido'],
-          ['2026-11-28', 10.48, 383.4, 'Molino Pulido'],
-          ['2026-11-27', 10.59, 383.35, 'Molino Pulido'],
-          ['2026-11-26', 8.38, 390.0, 'Molino REPROCESO'],
-          ['2026-11-25', 10.55, 382.45, 'Molino Pulido'],
-          ['2026-11-24', 9.48, 382.52, 'Molino Pulido | Molino REPROCESO'],
-          ['2026-11-21', 10.47, 378.5, 'Molino Pulido'],
-          ['2026-11-20', 10.27, 380.05, 'Molino Pulido'],
-          ['2026-11-19', 10.34, 378.45, 'Molino Pulido (Largo Ancho)'],
-          ['2026-11-18', 10.59, 383.8, 'Molino Pulido'],
-          ['2026-11-17', 10.71, 383.85, 'Molino Pulido'],
-          ['2026-11-16', 10.56, 383.48, 'Molino Pulido'],
-          ['2026-11-14', 9.45, 386.1, 'Molino Pulido'],
-          ['2026-11-13', 8.27, 384.7, 'Molino Repaso 1/2 grano'],
-          ['2026-11-12', 10.46, 383.1, 'Molino Brillado'],
-          ['2026-11-06', 10.25, 383.3, 'Molino Brillado'],
-          ['2026-11-05', 10.45, 385.6, 'Molino Pulido Largo Ancho'],
-          ['2026-11-04', 11.5, 382.75, 'Molino solo pulido'],
-          ['2026-11-03', 10.9, 384.2, 'Molino solo pulido'],
-          ['2026-11-02', 8.17, 381.8, 'Molino (solo repaso 1/2 grano)'],
-          ['2026-10-31', 11.5, 383.15, 'Molino Brillado'],
-          ['2026-10-15', 10.0, 385.2, 'Molino solo pulido'],
-          ['2026-10-14', 10.0, 382.4, 'Molino solo pulido'],
-          ['2026-10-08', 10.0, 384.6, 'Molino solo pulido'],
-          ['2026-09-23', 11.0, 383.9, 'Solo Pulido molino']
-        ]},
-        { id: 'MOL-CCM-96BRILLA-06', name: 'N° 96 Brillado', boardType: 'ccm', sector: 'Molino', voltage: '3x380V', est: 15, fedFrom: 'AVE-TAB-PRINCIPA-35', meas: [
-          ['2026-12-03', 14.7, 386.25, 'Molino REPROCESO'],
-          ['2026-12-02', 15.15, 392.31, 'Molino Pulido'],
-          ['2026-12-01', 16.38, 388.85, 'Molino Brillado | Molino Pulido'],
-          ['2026-11-28', 14.5, 382.78, 'Molino Pulido'],
-          ['2026-11-27', 14.8, 389.71, 'Molino Pulido'],
-          ['2026-11-26', 15.25, 398.37, 'Molino REPROCESO'],
-          ['2026-11-25', 14.6, 389.71, 'Molino Pulido'],
-          ['2026-11-24', 15.05, 386.75, 'Molino Pulido | Molino REPROCESO'],
-          ['2026-11-21', 14.28, 385.8, 'Molino Pulido'],
-          ['2026-11-19', 12.6, 381.35, 'Molino Pulido (Largo Ancho)'],
-          ['2026-11-12', 20.27, 387.45, 'Molino Brillado'],
-          ['2026-11-06', 20.78, 386.7, 'Molino Brillado'],
-          ['2026-11-05', 11.45, 388.45, 'Molino Pulido Largo Ancho'],
-          ['2026-11-02', 15.43, 385.95, 'Molino (solo repaso 1/2 grano)'],
-          ['2026-10-31', 20.5, 387.9, 'Molino Brillado'],
-          ['2026-10-16', 15.5, 386.4, 'Molino solo pulido'],
-          ['2026-10-14', 16.0, 388.2, 'Molino solo pulido'],
-          ['2026-10-08', 14.0, 387.15, 'Molino solo pulido'],
-          ['2026-09-23', 16.0, 386.8, 'Solo Pulido molino']
-        ]},
-        { id: 'MOL-TF-AZULSIEM-07', name: 'Azul Siemens', boardType: 'fuerza', sector: 'Molino', voltage: '3x380V', est: 2.15, fedFrom: 'AVE-TAB-PRINCIPA-35', meas: [
-          ['2026-12-03', 2.2, 382.78, 'Molino REPROCESO'],
-          ['2026-12-02', 2.15, 381.92, 'Molino Pulido'],
-          ['2026-12-01', 12.1, 377.15, 'Molino Brillado | Molino Pulido'],
-          ['2026-11-30', 2.1, 380, 'Molino Pulido'],
-          ['2026-11-28', 2.15, 375.86, 'Molino Pulido'],
-          ['2026-11-27', 2.1, 377.6, 'Molino Pulido'],
-          ['2026-11-26', 2.25, 393.18, 'Molino REPROCESO'],
-          ['2026-11-25', 2.1, 377.6, 'Molino Pulido'],
-          ['2026-11-24', 2.17, 377.9, 'Molino Pulido | Molino REPROCESO'],
-          ['2026-11-19', 2.2, 381.41, 'Molino Pulido (Largo Ancho)'],
-          ['2026-11-18', 2.4, 381.7, 'Molino Pulido'],
-          ['2026-11-16', 2.01, 382.7, 'Molino Pulido'],
-          ['2026-11-14', 1.85, 386.1, 'Molino Pulido'],
-          ['2026-11-12', 21.49, 383.68, 'Molino Brillado'],
-          ['2026-11-06', 23.55, 385.1, 'Molino Brillado'],
-          ['2026-11-05', 2.35, 382.9, 'Molino Pulido Largo Ancho'],
-          ['2026-11-04', 2.13, 383.75, 'Molino solo pulido'],
-          ['2026-11-03', 2.5, 384.5, 'Molino solo pulido'],
-          ['2026-11-02', 2.09, 382.15, 'Molino (solo repaso 1/2 grano)'],
-          ['2026-10-31', 15.6, 383.1, 'Noria big bag mas motor brillado, turbina y zaranda de brillado (brillado)'],
-          ['2026-10-15', 2.0, 384.9, 'Solo noria big bag (Pulido)'],
-          ['2026-10-14', 1.5, 382.6, 'Solo noria big bag (Pulido)'],
-          ['2026-10-08', 1.5, 384.2, 'Solo noria big bag (Pulido)'],
-          ['2026-09-23', 2.0, 383.4, 'Solo noria big bag (Pulido)']
-        ]},
-        { id: 'MOL-CCM-AZUL115-08', name: 'Azul N° 115', boardType: 'ccm', sector: 'Molino', voltage: '3x380V', est: 19.6, fedFrom: 'AVE-TAB-PRINCIPA-35', meas: [
-          ['2026-12-03', 8.6, 393.18, 'Molino REPROCESO'],
-          ['2026-12-02', 19.55, 383.22, 'Molino Pulido'],
-          ['2026-12-01', 23.45, 385.81, 'Molino Brillado | Molino Pulido'],
-          ['2026-11-30', 22.0, 380, 'Molino Pulido'],
-          ['2026-11-28', 12.86, 394.85, 'Molino Pulido (sin noria verde)'],
-          ['2026-11-27', 20.41, 386.5, 'Molino Pulido'],
-          ['2026-11-26', 13.99, 400.6, 'Molino REPROCESO (solo iluminarias, noria verde)'],
-          ['2026-11-25', 22.67, 391.2, 'Molino Pulido'],
-          ['2026-11-24', 17.45, 390.15, 'Molino Pulido | Molino REPROCESO'],
-          ['2026-11-21', 25.3, 384.3, 'Molino Pulido (Turbina aireacion)'],
-          ['2026-11-20', 22.47, 389.7, 'Molino Pulido'],
-          ['2026-11-19', 20.88, 380, 'Molino Pulido Largo Ancho'],
-          ['2026-11-18', 20.18, 394.2, 'Molino Pulido'],
-          ['2026-11-17', 23.86, 394.3, 'Molino Pulido (Turbina aireacion)'],
-          ['2026-11-16', 23.02, 394.83, 'Molino Pulido'],
-          ['2026-11-14', 27.36, 395.2, 'Molino Pulido (Noria verde + turbina)'],
-          ['2026-11-13', 8.99, 393.1, 'Molino Repaso 1/2 grano (solo iluminarias)'],
-          ['2026-11-12', 21.12, 394.1, 'Molino Brillado (Noria verde ingreso)'],
-          ['2026-11-10', 8.73, 392.15, 'Iluminarias molino'],
-          ['2026-11-06', 14.77, 394.67, 'Molino Brillado | Iluminarias molino'],
-          ['2026-11-05', 13.25, 396.1, 'Molino Pulido Largo Ancho'],
-          ['2026-11-04', 19.48, 393.88, 'Molino solo pulido (Noria verde)'],
-          ['2026-11-03', 9.49, 394.45, 'Molino solo pulido'],
-          ['2026-11-02', 4.87, 391.8, 'Molino (solo repaso 1/2 grano)(Solo iluminacion)'],
-          ['2026-10-31', 10.23, 394.15, 'Molino Brillado'],
-          ['2026-10-16', 9.0, 396.3, 'Molino solo pulido'],
-          ['2026-10-14', 18.5, 392.4, 'Molino solo pulido'],
-          ['2026-10-08', 10.0, 395.1, 'Molino solo pulido'],
-          ['2026-09-23', 17.0, 393.6, 'Solo Pulido molino']
-        ]},
-        { id: 'MOL-TF-GRISPULI-09', name: 'Gris pulidora', boardType: 'fuerza', sector: 'Molino', voltage: '3x380V + N', est: 155.1, fedFrom: 'AVE-TAB-PRINCIPA-35', meas: [
-          ['2026-12-03', 69.75, 383.46, 'Parte inferior (REPROCESO) | Parte superior (REPROCESO)'],
-          ['2026-12-02', 76.88, 380.06, 'Parte superior (Pulido) | Parte inferior (Pulido)'],
-          ['2026-12-01', 74.61, 371.96, 'Parte inferior (Brillado) | Parte superior (Pulido)'],
-          ['2026-11-30', 71.75, 380, 'Parte inferior (Pulido) | Parte superior (Pulido)'],
-          ['2026-11-28', 75.78, 384.05, 'Parte inferior (Pulido) | Parte superior (Pulido)'],
-          ['2026-11-27', 77.13, 383.2, 'Parte inferior (Pulido) | Parte superior (Pulido)'],
-          ['2026-11-26', 58.59, 395.8, 'Parte inferior (REPROCESO) | Parte superior (REPROCESO)'],
-          ['2026-11-25', 79.96, 382.75, 'Parte inferior (Pulido) | Parte superior (Pulido)'],
-          ['2026-11-24', 78.5, 383.55, 'Parte inferior (Pulido) | Parte superior (REPROCESO)'],
-          ['2026-11-21', 82.87, 379.8, 'Parte inferior (Pulido) | Parte superior (Pulido)'],
-          ['2026-11-20', 80.35, 380.9, 'Parte inferior (Pulido) | Parte superior (Pulido)'],
-          ['2026-11-19', 80.04, 378.75, 'Parte superior (Pulido Largo Ancho) | Parte inferior (Pulido Largo Ancho)'],
-          ['2026-11-18', 75.77, 383.62, 'Parte superior (Pulido) | Parte inferior (Pulido)'],
-          ['2026-11-17', 79.28, 384.19, 'Parte superior (Pulido) | Parte inferior (Pulido)'],
-          ['2026-11-16', 79.34, 383.73, 'Parte superior (Pulido) | Parte inferior (Pulido)'],
-          ['2026-11-14', 77.69, 385.25, 'Parte superior (Pulido) | Parte inferior (Pulido)'],
-          ['2026-11-13', 6.0, 383.4, 'Parte inferior (Repaso) | Parte superior (Repaso)'],
-          ['2026-11-12', 78.91, 383.67, 'Parte superior (Brillado) | Parte inferior (Brillado)'],
-          ['2026-11-06', 89.57, 384.25, 'Parte superior (Brillado) | Parte inferior (Brillado)'],
-          ['2026-11-05', 51.86, 384.2, 'Parte superior (Pulido Largo Ancho) | Parte inferior (Pulido Largo Ancho)'],
-          ['2026-11-04', 80.52, 383.2, 'Parte superior (Pulido) | Parte inferior (Pulido)'],
-          ['2026-11-03', 85.61, 383.85, 'Parte superior (Pulido) | Parte inferior (Pulido)'],
-          ['2026-11-02', 10.6, 384.0, 'Parte inferior (Molino repaso 1/2 grano)'],
-          ['2026-10-31', 82.97, 384.12, 'Parte inferior (Brillado) | Parte superior (Brillado)'],
-          ['2026-10-15', 86.5, 383.42, 'Parte superior (Pulido) | Parte inferior (Pulido)'],
-          ['2026-10-14', 80.5, 383.68, 'Parte superior (Pulido) | Parte inferior (Pulido)'],
-          ['2026-10-08', 61.5, 383.95, 'Parte superior (Pulido) | Parte inferior (Pulido)'],
-          ['2026-09-23', 81.0, 384.35, 'Parte superior (Pulido) | Parte inferior (Pulido)']
-        ]},
-        { id: 'MOL-TF-SECTORCO-10', name: 'Sector compresor', boardType: 'fuerza', sector: 'Molino', voltage: '3x380V + N', est: 39.45, fedFrom: 'AVE-TAB-PRINCIPA-35', meas: [
-          ['2026-12-02', 40.98, 395.2, '1 compresor 50 CV y secador (Pulido)'],
-          ['2026-12-01', 38.41, 389.4, '1 compresor 50 CV y secador (Brillado) | (Pulido)'],
-          ['2026-11-30', 42.5, 380, '1 compresor 50 CV y secador (Pulido)'],
-          ['2026-11-28', 37.3, 392.55, '1 compresor 50 CV y secador (Pulido)'],
-          ['2026-11-27', 35.1, 395.9, '1 compresor 50 CV y secador (Pulido)'],
-          ['2026-11-26', 35.1, 380, '1 compresor 50 CV y secador (Pulido)'],
-          ['2026-11-25', 30.4, 392.8, '1 compresor 50 CV y secador (Pulido)'],
-          ['2026-11-24', 40.83, 393.15, '1 compresor 50 CV y secador (Pulido) | (REPROCESO)'],
-          ['2026-11-21', 40.83, 390.15, '1 compresor 50 CV y secador (Pulido)'],
-          ['2026-11-20', 39.03, 392.95, '1 compresor 50 CV y secador (Pulido)'],
-          ['2026-11-19', 45.67, 391.4, '1 compresor 50 CV y secador (Pulido Largo Ancho)'],
-          ['2026-11-17', 38.45, 396.7, '1 compresor 50 CV y secador (Pulido)'],
-          ['2026-11-16', 38.42, 393.05, '1 compresor 50 CV y secador (Pulido)'],
-          ['2026-11-14', 39.45, 393.2, '1 compresor 50 CV y secador (Pulido)'],
-          ['2026-11-13', 40.5, 394.6, '1 Compresor 50 CV y secador (Repaso 1/2 grano)'],
-          ['2026-11-12', 38.45, 393.8, '1 compresor 50 CV y 1 secador (Brillado)'],
-          ['2026-11-10', 41.79, 394.2, '1 compresor 50 CV y 1 secador (Molino parado), envasadora (2 maquinas)'],
-          ['2026-11-07', 40.71, 393.6, '1 compresor 50 CV y 1 secador (Molino parado)'],
-          ['2026-11-06', 39.45, 395.1, '1 compresor 50 CV y secador (Brillado)'],
-          ['2026-11-05', 39.73, 393.58, '1 compresor 50 CV y secador (Molino Pulido Largo Ancho)'],
-          ['2026-11-04', 40.56, 393.45, '1 compresor 50 CV y secador (Pulido)'],
-          ['2026-11-03', 39.48, 393.95, '1 compresor 50 CV y secador (Pulido)'],
-          ['2026-11-02', 108.0, 394.9, '2 Compresores (50 CV-30 CV) y secador (Repaso 1/2 grano)'],
-          ['2026-10-31', 37.9, 393.15, '1 compresor 50 CV y secador (brillado)'],
-          ['2026-10-15', 39.0, 395.3, '1 compresor 50 CV y secador (Pulido)'],
-          ['2026-10-14', 41.0, 392.5, '1 compresor 50 CV y secador (Pulido)'],
-          ['2026-10-08', 44.0, 394.6, '1 compresor 50 CV y secador (Pulido)'],
-          ['2026-09-23', 39.0, 393.8, '1 compresor 50 CV y secador (Pulido)']
-        ]},
-        { id: 'P1-TAB-TURBINAC-11', name: 'Turbina cascara P1', boardType: 'mixto_fuerza_compensacion', sector: 'Planta 1', voltage: '3x380V', est: 8.85, fedFrom: 'AVE-TAB-PRINCIPA-35', meas: [
-          ['2026-11-26', 9.11, 380, 'Operación normal'],
-          ['2026-11-24', 9.02, 395.8, 'Se prende siempre para el molino'],
-          ['2026-11-07', 9.21, 396.1, 'Se prende siempre para el molino'],
-          ['2026-11-06', 8.82, 397.4, 'Se prende siempre para el molino'],
-          ['2026-11-05', 8.99, 396.8, 'Se prende siempre para el molino'],
-          ['2026-11-04', 8.84, 396.55, 'Se prende siempre para el molino'],
-          ['2026-11-03', 8.8, 396.5, 'Se prende siempre para el molino']
-        ]},
-        { id: 'ENV-TAB-35ENVASA-12', name: 'N° 35 envasadora', boardType: 'mixto_fuerza_compensacion', sector: 'Envasadora', voltage: '3x380V', est: 7, fedFrom: 'AVE-TAB-PRINCIPA-35', meas: [
-          ['2026-12-02', 10.13, 393.2, '2 maquinas (KEY y King kon)'],
-          ['2026-12-01', 3.83, 395.77, '1 maquina (King kon) 1/2 kilo'],
-          ['2026-11-28', 3.47, 391.44, '1 maquina (King kon) 1/2 kilo'],
-          ['2026-11-27', 3.27, 394.04, '1 maquina (King kong) 1/2 kilo'],
-          ['2026-11-26', 2.75, 380, '1 maquina (King kon 1/2 kilo)'],
-          ['2026-11-24', 4.37, 380, '1 maquina (King kong) 1/2 kilo'],
-          ['2026-11-21', 7.57, 391.8, '1 maquina (Kin kong) 1/2 kilo'],
-          ['2026-11-20', 13.78, 391.25, '2 maquinas (king kon y Key), noria entrada'],
-          ['2026-11-14', 11.55, 400.15, '2 maquinas (KingKong + Key)'],
-          ['2026-11-12', 13.85, 398.4, '2 maquinas (KingKong + Key)'],
-          ['2026-11-10', 13.6, 399.3, '2 maquinas (KingKong + Key)'],
-          ['2026-11-06', 2.6, 397.45, 'Solo iluminarias'],
-          ['2026-11-04', 11.77, 400.6, '2 maquinas (KingKong + Key)'],
-          ['2026-11-03', 6.1, 398.9, '1 maquina (King kong)'],
-          ['2026-11-02', 5.0, 399.55, '1 envasadora (king kong)'],
-          ['2026-10-16', 10.0, 400.3, '2 Envasadora y 1 palletizadora'],
-          ['2026-10-14', 13.0, 397.8, '2 Envasadoras y palletizado'],
-          ['2026-09-23', 10.0, 399.15, 'Solo 1 envasadora'],
-          ['2026-09-17', 7.0, 398.4, 'Envasadora 1 paletizadora']
-        ]},
-        { id: 'SCP1-CCM-VERDE61P-13', name: 'Verde 61 P1', boardType: 'ccm', sector: 'Sala control P1', voltage: '3x380V + N', est: 12.42, fedFrom: 'AVE-TAB-PRINCIPA-35', meas: [
-          ['2026-11-24', 23.65, 391.55, 'Noria verde fosa, turbinas aspiracion, redler aereos.'],
-          ['2026-11-19', 16.4, 394.5, 'Redler abajo (Silo 7-12), Redler corto'],
-          ['2026-11-05', 7.54, 396.75, 'Noria amarilla | Redler inferior (Silo 7-12)']
-        ]},
-        { id: 'SCP1-CCM-VERDE62P-14', name: 'Verde 62 P1', boardType: 'ccm', sector: 'Sala control P1', voltage: '3x380V + N', est: 11.49, fedFrom: 'AVE-TAB-PRINCIPA-35', meas: [
-          ['2026-11-26', 11.03, 390.78, ''],
-          ['2026-11-14', 13.62, 397.7, ''],
-          ['2026-11-12', 14.58, 396.2, ''],
-          ['2026-11-10', 11.49, 397.4, ''],
-          ['2026-11-05', 10.5, 396.8, '']
-        ]},
-        { id: 'SCP1-TF-AZUL60P1-15', name: 'Azul 60 P1', boardType: 'fuerza', sector: 'Sala control P1', voltage: '3x380V', est: 15.45, fedFrom: 'AVE-TAB-PRINCIPA-35', meas: [
-          ['2026-11-28', 15.45, 393.1, 'Acarreador ingreso molino'],
-          ['2026-11-05', 15.53, 396.6, 'Rosca extractora ingreso molino']
-        ]},
-        { id: 'SCP1-TF-AZUL64P1-16', name: 'Azul 64 P1', boardType: 'fuerza', sector: 'Sala control P1', voltage: '3x380V', est: 4.16, fedFrom: 'AVE-TAB-PRINCIPA-35', meas: [
-          ['2026-11-28', 4.16, 393.2, 'Acarreador noria amarilla'],
-          ['2026-11-05', 4.29, 396.9, 'Acarreador Noria Amarilla']
-        ]},
-        { id: 'P1-TF-VOLQUETE-17', name: 'Volquete P1', boardType: 'fuerza', sector: 'Planta 1', voltage: '3x380V + N', est: 18.2, fedFrom: 'AVE-TAB-PRINCIPA-35', meas: [
-          ['2026-11-04', 15.95, 396.73, 'Inicio (Sin presion) | Primer piston (hasta 60 kg/cm2) | Segundo piston (entre 70-75 kg/cm2)']
-        ]},
-        { id: 'EMB-TF-EMBOLSAD-18', name: 'Tablero Embolsado', boardType: 'fuerza', sector: 'Embolsado/tolva', voltage: '3x380V', est: 8.77, fedFrom: 'AVE-TAB-PRINCIPA-35', meas: [
-          ['2026-11-16', 8.77, 396.8, 'Solo norias y embolsado (carga en Big Bag)']
-        ]},
-        { id: 'LAB-TD-LABORATO-19', name: 'Tablero Laboratorio', boardType: 'distribucion', sector: 'Laboratorio', voltage: '220V + N', est: 15.13, fedFrom: 'AVE-TAB-PRINCIPA-35', meas: [
-          ['2026-11-25', 15.13, 220, '']
-        ]},
-        { id: 'TAL-TF-TALLER-20', name: 'Taller', boardType: 'fuerza', sector: 'Taller', voltage: '3x380V + N', est: 3.88, fedFrom: 'AVE-TAB-PRINCIPA-35', meas: [
-          ['2026-11-03', 4.35, 396.5, ''],
-          ['2026-11-02', 3.4, 397.2, '']
-        ]},
-        { id: 'OFI-TD-OFICINAS-21', name: 'Oficinas/Refrigerio', boardType: 'distribucion', sector: 'Oficinas', voltage: '220V + N', est: 4.98, fedFrom: 'AVE-TAB-PRINCIPA-35', meas: [
-          ['2026-11-03', 4.89, 220, ''],
-          ['2026-11-02', 5.08, 220, '']
-        ]},
-        { id: 'P1-TF-BAFOSAP1-22', name: 'Tablero BA fosa P1', boardType: 'fuerza', sector: 'Planta 1', voltage: '220V + N', est: 1.24, fedFrom: 'AVE-TAB-PRINCIPA-35', meas: [
-          ['2026-11-26', 1.24, 220, '']
-        ]},
-        { id: 'GLU-TF-SALAGLUC-23', name: 'Sala Glucosa', boardType: 'fuerza', sector: 'Sala Preparación de glucosa', voltage: '220V + N', est: 10.57, fedFrom: 'AVE-TAB-PRINCIPA-35', meas: [
-          ['2026-11-06', 10.57, 220, 'Bomba, luces, batidor tacho 1, calefactor (Brillado)']
-        ]},
-        { id: 'MOL-CCM-CONO1Y2-24', name: 'Cono 1 y 2', boardType: 'ccm', sector: 'Molino', voltage: '3x380V + N', est: 133.7, fedFrom: 'COM-TAB-PRINCIPA-36', meas: [] },
-        { id: 'CMB-TF-COMBUSTI-25', name: 'Combustible', boardType: 'fuerza', sector: 'Combustible', voltage: '3x380V', est: 2.8, fedFrom: 'COM-TAB-PRINCIPA-36', meas: [
-          ['2026-11-10', 2.86, 393.8, 'Cargando combustible'],
-          ['2026-11-06', 2.7, 392.6, 'Cargando combustible'],
-          ['2026-10-31', 2.89, 393.65, 'Cargando combustible | Bomba prendida (sin cargar)']
-        ]},
-        { id: 'SCP2-TD-AZULGRAN-26', name: 'Azul Grande P2', boardType: 'distribucion', sector: 'Sala control P2', voltage: '3x380V + N', est: 69.08, fedFrom: 'COM-TAB-PRINCIPA-36', meas: [
-          ['2026-12-03', 112.87, 398.15, 'Silo COMIL (extractor, rosca, barredora, noria y cinta), Secadora PE60t'],
-          ['2026-12-02', 43.92, 385.3, 'Extractor Silo Pulmon PE60t y Secadora PE60t (cargando maquina)'],
-          ['2026-12-01', 88.0, 376.7, 'Noria fosa, Extractor silo pulmon PE60t, Secadora PE60t (enfriando), Trasilando silo 24 al 23'],
-          ['2026-11-28', 61.9, 388.79, 'Noria verde fosa, turbina aspiracion fosa, Sector COMIL, Extractor silo 23.'],
-          ['2026-11-27', 50.43, 387.25, 'Noria verde fosa, turbina aspiracion fosa, Sector COMIL (extractor, sinfin, noria y cinta).'],
-          ['2026-11-26', 126.3, 402.6, 'Noria verde fosa, turbina aspiracion fosa, Sector COMIL, Secadora PE60t.'],
-          ['2026-11-25', 42.53, 380, 'Noria verde fosa, turbinas aspiracion.'],
-          ['2026-11-17', 20.03, 395.7, 'Noria verde fosa']
-        ]},
-        { id: 'P2-TF-VOLQUETE-27', name: 'Volquete P2', boardType: 'fuerza', sector: 'Planta 2', voltage: '3x380V + N', est: 20.53, fedFrom: 'COM-TAB-PRINCIPA-36', meas: [
-          ['2026-11-25', 18.66, 380, 'Inicio (Sin presion) | Primer piston (74 kg/cm2) | Segundo piston (74-78 kg/cm2) | Tercer piston (90 kg/cm2)']
-        ]},
-        { id: 'SCP2-CCM-GRIS17P2-28', name: 'Gris 17 P2', boardType: 'ccm', sector: 'Sala control P2', voltage: '3x380V + N', est: 16.8, fedFrom: 'COM-TAB-PRINCIPA-36', meas: [
-          ['2026-11-28', 9.54, 390.5, 'Rosca ingreso a fosa'],
-          ['2026-11-25', 12.1, 386.22, 'Rosca ingreso a fosa, extractor silo 25'],
-          ['2026-11-21', 21.21, 384.5, 'Extractor Silo 28, Rosca ingreso a fosa.'],
-          ['2026-11-17', 8.74, 395.3, 'Extractor silo 29'],
-          ['2026-11-05', 42.42, 395.93, 'Turbinas de aireacion de los silos 21 al 30']
-        ]},
-        { id: 'SCP2-CCM-23NORIAS-29', name: 'N°23 Norias P2', boardType: 'ccm', sector: 'Sala control P2', voltage: '3x380V', est: 14.05, fedFrom: 'COM-TAB-PRINCIPA-36', meas: [
-          ['2026-12-02', 30.82, 386.2, '2 norias amarillas'],
-          ['2026-12-01', 30.58, 384.95, 'Las dos norias amarillas'],
-          ['2026-11-27', 13.24, 388.4, 'Noria amarilla'],
-          ['2026-11-25', 12.92, 380, 'Noria amarilla'],
-          ['2026-11-21', 13.02, 386.95, 'Noria amarilla'],
-          ['2026-11-17', 13.31, 391.75, 'Noria amarilla'],
-          ['2026-11-16', 14.26, 401.85, 'Noria amarilla'],
-          ['2026-11-14', 13.27, 397.55, 'Noria amarilla'],
-          ['2026-11-12', 14.05, 397.8, 'Noria amarilla molino'],
-          ['2026-11-02', 21.0, 396.9, 'Noria amarilla molino']
-        ]},
-        { id: 'P2-TD-AZUL30P2-30', name: 'Azul 30 P2', boardType: 'distribucion', sector: 'Planta 2', voltage: '3x380V + N', est: 11.78, fedFrom: 'COM-TAB-PRINCIPA-36', meas: [
-          ['2026-12-02', 9.74, 380, 'Extractor Silo PETISO y cinta transportadora'],
-          ['2026-11-05', 13.81, 396.2, 'Turbinas de silos PETISO']
-        ]},
-        { id: 'SCP2-TF-SECADORA-31', name: 'Secadora 3', boardType: 'fuerza', sector: 'Sala control P2', voltage: '3x380V + N', est: 34.3, fedFrom: 'COM-TAB-PRINCIPA-36', meas: [
-          ['2026-12-02', 34.79, 384.5, 'Quemador, Noria, turbina, desparramador.'],
-          ['2026-11-28', 34.16, 379.3, 'Noria, turbina, desparramador, quemador. | Enfriando (descargando)'],
-          ['2026-11-04', 33.45, 397.0, 'Noria, turbina, desparramador, quemador.'],
-          ['2026-11-03', 33.8, 396.45, 'Noria, turbina, desparramador, quemador.'],
-          ['2026-11-02', 34.67, 396.4, 'Noria, turbina, desparramador, quemador.']
-        ]},
-        { id: 'P2-CCM-SECADORA-32', name: 'Secadora PE60t', boardType: 'ccm', sector: 'Planta 2', voltage: '3x380V + N', est: 71.13, fedFrom: 'COM-TAB-PRINCIPA-36', meas: [
-          ['2026-12-03', 73.69, 395.0, 'Noria, quemador, turbina, desparramador, 2 bombas de decantador.'],
-          ['2026-12-02', 51.87, 380, 'Noria, quemador, turbina, desparramador, 2 bombas decantador | Cargando secadora'],
-          ['2026-11-28', 68.97, 389.56, 'Turbina aireacion, desparramador, noria, quemador, 2 bombas decantadores.'],
-          ['2026-11-26', 72.6, 399.75, 'Turbina aireacion, desparramador, noria, quemador, 2 bombas decantadores.']
-        ]},
-        { id: 'P2-TF-CARGASAM-33', name: 'Tablero carga samping', boardType: 'fuerza', sector: 'Planta 2', voltage: '3x380V', est: 20.66, fedFrom: 'COM-TAB-PRINCIPA-36', meas: [
-          ['2026-11-25', 21.08, 380, '1 samping cargando'],
-          ['2026-11-19', 20.66, 384.9, '1 samping cargando'],
-          ['2026-11-17', 19.33, 394.8, '1 samping cargando']
-        ]},
-        { id: 'P2-TF-CASCARER-34', name: 'Tablero cascarero', boardType: 'fuerza', sector: 'Planta 2', voltage: '3x380V', est: 15.94, fedFrom: 'COM-TAB-PRINCIPA-36', meas: [
-          ['2026-11-21', 15.89, 381.0, '2 roscas extractoras'],
-          ['2026-11-12', 16.13, 395.4, '2 roscas cargando'],
-          ['2026-11-05', 15.98, 396.8, '2 roscas extractoras'],
-          ['2026-11-04', 7.55, 396.1, '1 rosca extractora']
-        ]},
-        { id: 'AVE-TAB-PRINCIPA-35', name: 'Tablero Principal P1', boardType: 'tgbt', sector: 'Avenida Colón (M1)', voltage: '3x380V + N', est: 315.25, fedFrom: 'Subestación MT · Av. Colón (M1)', meas: [
-          ['2026-12-03', 217.5, 398.6, 'Molino REPROCESO, oficinas, laboratorio, taller, Planta 1 (turbina aspiracion fosa y noria verde)'],
-          ['2026-12-02', 338.1, 398.1, 'Molino Pulido, oficina, taller, laboratorio, envasadora (2 maquinas), Descarga'],
-          ['2026-12-01', 302.2, 392.25, 'Molino Pulido, oficinas, taller, laboratorio, envasadora (1 maquina), P1'],
-          ['2026-11-30', 309.0, 380, 'Molino Pulido, oficina, taller, laboratorio, descarga'],
-          ['2026-11-28', 324.5, 395.5, 'Molino Pulido, oficina, taller, laboratorio, envasadora (1 maquina), ingreso a molino'],
-          ['2026-11-27', 341.6, 396.25, 'Molino Pulido, oficinas, taller, laboratorio, envasadora (1 maquina), P1'],
-          ['2026-11-26', 185.85, 403.65, 'Molino (REPROCESO), oficina, taller, laboratorio, envasadora (1 maquina)'],
-          ['2026-11-25', 316.0, 396.2, 'Molino Pulido, oficinas, taller, laboratorio.'],
-          ['2026-11-24', 292.35, 396.23, 'Molino pulido / REPROCESO, oficina, taller, laboratorio, descarga'],
-          ['2026-11-21', 314.5, 392.95, 'Molino Pulido, oficinas, taller, laboratorio, envasadora (1 maquina)'],
-          ['2026-11-20', 328.9, 394.9, 'Molino Pulido, oficinas, taller, laboratorio, envasadora (2 maquinas)'],
-          ['2026-11-19', 353.5, 392.25, 'Molino Pulido (Largo Ancho), oficinas, laboratorio, taller, ingreso a molino P1, Volquete descarga'],
-          ['2026-11-18', 304.6, 396.0, 'Molino Pulido, oficinas, taller, laboratorio.'],
-          ['2026-11-17', 304.55, 397.85, 'Molino Pulido, oficinas, taller, laboratorio.'],
-          ['2026-11-16', 311.85, 396.93, 'Molino Pulido, oficinas, taller, embolsado, laboratorio.'],
-          ['2026-11-14', 290.6, 400.4, 'Molino Pulido, oficinas, taller, laboratorio, envasadora (2 maquinas)'],
-          ['2026-11-13', 180.1, 396.9, 'Molino (Repaso), oficinas, taller, laboratorio.'],
-          ['2026-11-12', 331.62, 397.6, 'Molino (brillado), oficina, taller, laboratorio y envasadora (2 maquinas).'],
-          ['2026-11-10', 45.64, 397.3, 'Oficina, taller, laboratorio, Molino (Parado, solo sector compresor e iluminarias) y envasadora (2 maquinas)'],
-          ['2026-11-07', 39.0, 397.1, 'Oficina, taller, laboratorio, Molino (Parado, solo sector compresor e iluminarias)'],
-          ['2026-11-06', 353.4, 399.4, 'Molino Brillado, oficina, taller, sala glucosa, laboratorio'],
-          ['2026-11-05', 152.25, 396.75, 'Molino parado en cambio de elaboracion, envasadora, oficina, taller, planta 1'],
-          ['2026-11-04', 325.93, 397.1, 'Molino solo pulido, oficinas, taller, laboratorios, envasadora (2 maquinas)'],
-          ['2026-11-03', 257.65, 397.72, 'Molino solo pulido, envasadora (1 maquina), oficinas, taller, laboratorios.'],
-          ['2026-11-02', 180.9, 398.6, 'Molino (repaso 1/2 grano), envasadora, oficina, taller, laboratorio'],
-          ['2026-10-31', 353.0, 397.4, 'Molino (brillado), Envasadora, oficinas, laboratorio, taller.']
-        ]},
-        { id: 'COM-TAB-PRINCIPA-36', name: 'Tablero Principal P2', boardType: 'tgbt', sector: 'Combate San Lorenzo (M2)', voltage: '3x380V + N', est: 132.35, fedFrom: 'Subestación MT · Combate San Lorenzo (M2)', meas: [
-          ['2026-12-03', 107.27, 400.25, 'Galpon 8, Secadora PE60t, Combustible, descarga, extractor Silo pulmon PE60t.'],
-          ['2026-12-02', 210.44, 380, 'Cono 1 y 2, Extractor Silo PETISO, galpon 8, Combustible, Secadora 3, Secadora PE60t, Ingreso a molino'],
-          ['2026-12-01', 206.47, 379.4, 'Cono 1 y 2, galpon 8, Tablero cascarero (2 extractoras), Secadora PE60t (enfriando), Trasilando'],
-          ['2026-11-30', 155.0, 380, 'Cono 1 y 2, Secadora 3, extractor silo PETISO 3.'],
-          ['2026-11-28', 113.1, 396.45, 'Cono 1 y 2, galpon 8.'],
-          ['2026-11-27', 152.93, 390.15, 'Cono 1 y 2, galpon 8, combustible, sector COMIL, ingreso a molino, tablero cascarero'],
-          ['2026-11-26', 55.38, 402.7, 'Galpon 8, Secadora PE60t, Sector COMIL, noria verde fosa y turbina aspiracion.'],
-          ['2026-11-25', 170.76, 393.73, 'Cono 1 y 2, galpon 8, ingreso a molino, descarga, tablero samping (1 cargando).'],
-          ['2026-11-24', 70.05, 395.15, 'Cono 1 y 2, galpon 8, ingreso a molino (noria amarilla) | Combustible.'],
-          ['2026-11-21', 144.43, 387.8, 'Cono 1 y 2, iluminarias galpon 8, Tablero cascarero (2 rosca), ingreso a molino'],
-          ['2026-11-20', 130.87, 393.35, 'Cono 1 y 2, iluminarias galpon 8, Tablero cascarero (1 rosca)'],
-          ['2026-11-19', 146.9, 392.6, 'Cono 1 y 2, iluminarias galpon 8, samping cargando (1 solo).'],
-          ['2026-11-18', 125.2, 392.75, 'Cono 1 y 2, ingreso al molino (noria amarilla), iluminarias galpon 8.'],
-          ['2026-11-17', 155.98, 395.35, 'Cono 1 y 2, rosca cascarero, ingreso a molino, iluminarias galpon 8, noria verde fosa, volquete.'],
-          ['2026-11-16', 134.6, 398.23, 'Cono 1 y 2, ingreso a molino, iluminarias galpon 8, tablero cascarero, combustible.'],
-          ['2026-11-14', 129.1, 399.9, 'Cono 1 y 2, ingreso a molino, iluminarias galpon 8.'],
-          ['2026-11-13', 11.85, 396.4, 'Iluminarias galpon 8'],
-          ['2026-11-12', 120.48, 397.6, 'Cono 1 y 2, Noria amarilla (ingreso a molino), iluminarias galpon 8 y 2 roscas cascareros.'],
-          ['2026-11-10', 13.53, 396.65, 'Combustible, galpon 8, e iluminarias'],
-          ['2026-11-07', 17.5, 399.6, 'Combustible, galpon 8, e iluminarias'],
-          ['2026-11-06', 127.8, 396.1, 'Cono 1 y 2, galpon 8, combustible'],
-          ['2026-11-05', 166.2, 396.8, 'Cono 1 y 2, Secadora 3, galpon 8, Silo cascara (2 roscas), Turbinas aireacion silos 21-30.'],
-          ['2026-11-04', 143.7, 398.23, 'Cono 1 y 2, Secadora 3, roscas extractoras, 1 rosca cascara'],
-          ['2026-11-03', 150.0, 395.4, 'Cono 1 y 2, Secadora 3, roscas extractoras'],
-          ['2026-11-02', 78.34, 398.2, 'Secadora 3, galpon 8, rosca silo'],
-          ['2026-10-31', 119.3, 396.8, 'Conos 1 y 2 (molino), secadora, combustible, galpon 8']
-        ]}
-      ];
-
-      let measCounter = 1;
-      return rawBoards.map((rb, bIdx) => {
-        const isMono = String(rb.voltage).includes('220');
-        const measurements = (rb.meas || []).map(([dateStr, amps, volts, notes]) => {
-          const iVal = Number(amps || 0);
-          const vVal = Number(volts || (isMono ? 220 : 380));
-          return {
-            id: `M-CASS-${String(measCounter++).padStart(4, '0')}`,
-            date: dateStr,
-            i1: iVal,
-            i2: isMono ? 0 : iVal,
-            i3: isMono ? 0 : iVal,
-            v12: isMono ? 0 : vVal,
-            v23: isMono ? 0 : vVal,
-            v31: isMono ? 0 : vVal,
-            v1n: isMono ? vVal : 0,
-            v2n: 0,
-            v3n: 0,
-            cosPhi: 0.88,
-            technician: 'Relevamiento CASS',
-            notes: notes || ''
-          };
-        });
-
-        return {
-          id: rb.id,
-          name: rb.name,
-          boardType: rb.boardType,
-          sector: normalizeSectorName(rb.sector),
-          voltage: rb.voltage,
-          mainBreaker: '',
-          estimatedPower: `${rb.est} A`,
-          fedFrom: rb.fedFrom || '',
-          upstreamCut: '',
-          eppRequired: '',
-          criticalSpares: '',
+    function getSampleBoards() {
+      return [
+        {
+          id: 'TGBT-ENV-01',
+          name: 'Tablero General Envasadora',
+          boardType: 'tgbt',
+          sector: 'Envasadora',
+          voltage: '3x380V + N',
+          mainBreaker: 'ABB 3x400A',
+          estimatedPower: '260 A',
+          fedFrom: 'Subestación Transformadora N° 1',
+          upstreamCut: 'Celda MT / Seccionador General SSEE-1',
+          eppRequired: 'Guantes dieléctricos Clase 0, Careta arco eléctrico, Ropa ignífuga',
+          criticalSpares: 'Fusibles NH2 400A, Bobina disparo 220V ABB',
           lotoLocked: false,
           lotoReason: '',
           lotoBy: '',
@@ -1629,12 +1111,86 @@
           schematicDoc: '',
           boardImage: '',
           interiorPhotos: [],
-          updatedAt: 1734030000000 + bIdx,
-          loads: [],
-          measurements,
+          mapX: 32,
+          mapY: 45,
+          loads: [
+            { id: 'L1', code: 'SAL-01', name: 'Alimentación CCM Envasadora Línea 1', power: '85 A', protection: 'TM 3x160A', cable: '4x50 mm²', linkedBoardId: 'CCM-ENV-01' },
+            { id: 'L2', code: 'SAL-02', name: 'Tablero Fuerza Empaquetadoras', power: '62 A', protection: 'TM 3x125A', cable: '4x35 mm²', linkedBoardId: '' }
+          ],
+          measurements: [
+            {
+              id: 'M-101',
+              date: '2026-12-02',
+              i1: 242, i2: 248, i3: 239,
+              v12: 381, v23: 380, v31: 382,
+              v1n: 220, v2n: 219, v3n: 221,
+              cosPhi: 0.92,
+              technician: 'Mantenimiento CASS',
+              notes: 'Operación normal turno mañana'
+            },
+            {
+              id: 'M-102',
+              date: '2026-12-09',
+              i1: 256, i2: 263, i3: 251,
+              v12: 380, v23: 379, v31: 381,
+              v1n: 219, v2n: 218, v3n: 220,
+              cosPhi: 0.93,
+              technician: 'Supervisión CASS',
+              notes: 'Pico de producción semanal'
+            }
+          ],
+          maintenanceLogs: [
+            {
+              id: 'LOG-1',
+              date: '2026-11-20',
+              type: 'Termografía',
+              tempC: 44,
+              hotSpot: 'Barras principales L1-L2-L3',
+              summary: 'Temperatura normal dentro de parámetros operativos.',
+              technician: 'Mantenimiento CASS'
+            }
+          ]
+        },
+        {
+          id: 'CCM-ENV-01',
+          name: 'Centro Control Motores Envasadora L1',
+          boardType: 'ccm',
+          sector: 'Envasadora',
+          voltage: '3x380V + N',
+          mainBreaker: 'TM 3x160A',
+          estimatedPower: '85 A',
+          fedFrom: 'TGBT-ENV-01',
+          upstreamCut: 'Salida SAL-01 en TGBT-ENV-01',
+          eppRequired: 'Guantes dieléctricos Clase 0, Gafas de seguridad',
+          criticalSpares: 'Contactor LC1D32, Guardamotor GV2ME21 (17-23A)',
+          lotoLocked: false,
+          lotoReason: '',
+          lotoBy: '',
+          lotoDate: '',
+          schematicDoc: '',
+          boardImage: '',
+          interiorPhotos: [],
+          mapX: 44,
+          mapY: 52,
+          loads: [
+            { id: 'C1', code: 'C-01', name: 'Motor Cinta Elevadora Principal', power: '15 kW', protection: 'GM 25-32A + KM1', cable: '4x10 mm²', linkedBoardId: '' },
+            { id: 'C2', code: 'C-02', name: 'Motor Dosificador Balanza 1', power: '7.5 kW', protection: 'VFD 7.5kW + TM 3x20A', cable: '4x6 mm²', linkedBoardId: '' }
+          ],
+          measurements: [
+            {
+              id: 'M-201',
+              date: '2026-12-09',
+              i1: 82, i2: 85, i3: 80,
+              v12: 380, v23: 379, v31: 380,
+              v1n: 219, v2n: 218, v3n: 220,
+              cosPhi: 0.88,
+              technician: 'Mantenimiento CASS',
+              notes: 'Línea 1 al 100%'
+            }
+          ],
           maintenanceLogs: []
-        };
-      });
+        }
+      ];
     }
 
     // =========================================================================
@@ -1790,11 +1346,11 @@
                   <form id="formAdminRegister" class="px-5 pb-6 space-y-3">
                     <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 text-[11px] text-amber-950 space-y-1">
                       <p class="font-extrabold">🔐 Configuración Inicial de Supervisión</p>
-                      <p>Creá tu cuenta de Supervisión para gestionar tableros, mapa de planta y reportes (contraseña cifrada SHA-256).</p>
+                      <p>No hay un perfil de Supervisión configurado en este dispositivo. Creá tu cuenta de administrador (contraseña cifrada SHA-256).</p>
                     </div>
                     <div>
                       <label class="block text-xs font-bold text-slate-700 mb-1">Nombre y Título</label>
-                      <input type="text" name="nombre" required placeholder="Ej: Jefe de Mantenimiento CASS"
+                      <input type="text" name="nombre" required placeholder="Ej: Ing. Andrés Gonzalez"
                         class="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 text-sm" />
                     </div>
                     <div>
@@ -2011,7 +1567,7 @@
             <div class="sm:col-span-2">
               <label class="block text-[11px] font-bold text-slate-500 mb-1">Buscar tablero, código, sector o motor:</label>
               <input type="search" id="inputSearchBoards" value="${escapeHtml(uiState.searchQuery)}"
-                placeholder="Ej: MOL-CCM, Principal, Molino, Envasadora, Secadora..."
+                placeholder="Ej: TGBT-ENV-01, Molino, Envasadora, Cinta..."
                 class="w-full px-3.5 py-2 rounded-xl border border-slate-300 text-xs sm:text-sm font-medium" />
             </div>
             <div>
@@ -2425,7 +1981,6 @@
                           <th class="py-2.5 px-2">Dif. Fases (ΔA)</th>
                           <th class="py-2.5 px-2">Voltajes (V)</th>
                           <th class="py-2.5 px-2">Potencia (kW)</th>
-                          <th class="py-2.5 px-2">Observaciones</th>
                           <th class="py-2.5 px-2 text-right">Acciones</th>
                         </tr>
                       </thead>
@@ -2450,7 +2005,6 @@
                                 ${[llText, lnText].filter(Boolean).join(' · ') || `${calc.vEffective}V`}
                               </td>
                               <td class="py-2.5 px-2 font-mono-tech font-black text-emerald-700">${calc.estimatedKw} kW</td>
-                              <td class="py-2.5 px-2 text-[11px] text-slate-600 max-w-xs truncate" title="${escapeHtml(m.notes || '')}">${escapeHtml(m.notes || '-')}</td>
                               <td class="py-2.5 px-2 text-right space-x-1">
                                 <button type="button" data-action="edit-measurement" data-board-id="${escapeHtml(board.id)}" data-meas-id="${escapeHtml(m.id)}"
                                   class="px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold" title="Editar medición">✏️</button>
@@ -2582,7 +2136,6 @@
             ` : ''}
           </div>
 
-          <!-- Lienzo Interactivo con Zoom Mouse + Táctil -->
           <div id="mapViewport" class="relative w-full h-[64vh] min-h-[420px] bg-slate-900 rounded-3xl border-2 border-slate-300 overflow-hidden touch-none select-none cursor-grab">
             <div id="mapTransformLayer"
               style="transform: translate(${uiState.mapPanX}px, ${uiState.mapPanY}px) scale(${uiState.mapZoom}); transform-origin: 0 0;"
@@ -2597,7 +2150,6 @@
                 </div>
               `}
 
-              <!-- Capa SVG de conexiones -->
               ${uiState.mapShowConnections ? `
                 <svg viewBox="0 0 100 100" preserveAspectRatio="none" class="absolute inset-0 w-full h-full pointer-events-none">
                   ${placedBoards.map(b => {
@@ -2613,7 +2165,6 @@
                 </svg>
               ` : ''}
 
-              <!-- Pines de Tableros -->
               ${placedBoards.map((b, idx) => {
                 const isMain = isPrincipalBoard(b);
                 const shortNum = getShortBoardNumber(b.id, idx + 1);
@@ -3017,7 +2568,6 @@
                       <th class="py-2 px-2">Mediana (A)</th>
                       <th class="py-2 px-2">Dif. (ΔA)</th>
                       <th class="py-2 px-2">Potencia (kW)</th>
-                      <th class="py-2 px-2">Observaciones</th>
                       <th class="py-2 px-2 text-right">Editar</th>
                     </tr>
                   </thead>
@@ -3031,7 +2581,6 @@
                         <td class="py-2 px-2 font-mono-tech font-black text-amber-800">${calc.avgAmps} A</td>
                         <td class="py-2 px-2 font-mono-tech font-bold ${calc.imbalancePct > 10 ? 'text-red-600' : 'text-slate-700'}">${calc.phaseDiffAmps} A (${calc.imbalancePct}%)</td>
                         <td class="py-2 px-2 font-mono-tech font-black text-emerald-700">${calc.estimatedKw} kW</td>
-                        <td class="py-2 px-2 text-[11px] text-slate-600 max-w-xs truncate" title="${escapeHtml(meas.notes || '')}">${escapeHtml(meas.notes || '-')}</td>
                         <td class="py-2 px-2 text-right">
                           <button type="button" data-action="edit-measurement" data-board-id="${escapeHtml(board.id)}" data-meas-id="${escapeHtml(meas.id)}"
                             class="px-2 py-1 rounded bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold">✏️</button>
@@ -3256,7 +2805,7 @@
           <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label class="block text-xs font-bold text-slate-700 mb-1">Alimentado Desde (Aguas Arriba)</label>
-              <input type="text" name="fedFrom" value="${escapeHtml(board ? board.fedFrom : '')}" placeholder="Ej: AVE-TAB-PRINCIPA-35"
+              <input type="text" name="fedFrom" value="${escapeHtml(board ? board.fedFrom : '')}" placeholder="Ej: TGBT-ENV-01"
                 class="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs" />
             </div>
             <div>
@@ -3811,7 +3360,7 @@
           <div class="border-t border-slate-200 pt-3 space-y-2">
             <p class="text-xs font-bold text-slate-700">¿Sin cámara? Ingresá el código del tablero manualmente:</p>
             <div class="flex gap-2">
-              <input type="text" id="inputManualQrCode" placeholder="Ej: AVE-TAB-PRINCIPA-35" class="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono-tech uppercase" />
+              <input type="text" id="inputManualQrCode" placeholder="Ej: TGBT-ENV-01" class="flex-1 px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono-tech uppercase" />
               <button type="button" id="btnSubmitManualQr" class="px-4 py-2 rounded-xl bg-slate-900 text-amber-300 text-xs font-extrabold">Abrir</button>
             </div>
           </div>
@@ -3866,8 +3415,8 @@
             </p>
             <p class="text-slate-600">
               ${isCons
-                ? 'Columnas esperadas: Tablero (ID o Nombre), Fecha, Consumo medido medio (o Corriente_L1_A/L2/L3), Tensión medida media y Observaciones.'
-                : 'Columnas esperadas: Tablero ID, Nombre del tablero, Tipo de tablero, Sector, Tensión, Consumo estimado.'}
+                ? 'Columnas esperadas: Tablero_ID, Fecha_Medicion, Corriente_L1_A, Corriente_L2_A, Corriente_L3_A, Voltaje_L1_L2_V, Cos_Phi.'
+                : 'Columnas esperadas: Tablero_ID, Nombre_Tablero, Tipo_Tablero, Sector, Tension, Interruptor_General, Consumo, Tablero_General, Circuito, Carga.'}
             </p>
             <button type="button" id="btnDownloadTemplateXlsx" class="mt-1 px-3 py-1.5 rounded-xl bg-white border border-slate-300 text-slate-900 font-extrabold text-xs">
               📄 Descargar Plantilla .xlsx
@@ -3898,8 +3447,8 @@
       document.getElementById('btnDownloadTemplateXlsx')?.addEventListener('click', () => {
         const wb = XLSX.utils.book_new();
         const rows = isCons
-          ? [{ Tablero: 'AVE-TAB-PRINCIPA-35', Fecha: '2026-12-10', 'Consumo medido medio': 312.5, 'Tensión medida media': 396.5, Observaciones: 'Molino Pulido y Envasadora' }]
-          : [{ 'Tablero ID': 'CCM-MOL-01', 'Nombre del tablero': 'CCM Molino Principal', 'Tipo de tablero': 'CCM', Sector: 'Molino', 'Tensión': '3x380V + N', 'Consumo estimado': 165 }];
+          ? [{ Tablero_ID: 'TGBT-ENV-01', Fecha_Medicion: '2026-12-10', Corriente_L1_A: 245, Corriente_L2_A: 250, Corriente_L3_A: 241, Voltaje_L1_L2_V: 381, Voltaje_L2_L3_V: 380, Voltaje_L3_L1_V: 382, Cos_Phi: 0.92 }]
+          : [{ Tablero_ID: 'CCM-MOL-01', Nombre_Tablero: 'CCM Molino Principal', Tipo_Tablero: 'CCM', Sector: 'Molino', Tension: '3x380V + N', Interruptor_General: 'TM 3x250A', Consumo: '165 A', Tablero_General: 'TGBT-MOL-01', Circuito: 'C-01', Carga: 'Motor Molino 1', Consumo_Carga: '30 kW', Proteccion: 'VFD 30kW', Cable: '4x16 mm²' }];
         const ws = XLSX.utils.json_to_sheet(rows);
         XLSX.utils.book_append_sheet(wb, ws, isCons ? 'Consumos' : 'Tableros');
         XLSX.writeFile(wb, isCons ? 'Plantilla_Consumos_CASS.xlsx' : 'Plantilla_Tableros_CASS.xlsx');
@@ -3921,38 +3470,16 @@
           return '';
         };
 
-        const normLookup = (str) => String(str || '').trim().toLowerCase()
-          .normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '');
-
-        const formatDateCell = (val) => {
-          if (!val) return new Date().toISOString().slice(0, 10);
-          if (typeof val === 'number' && val > 20000) {
-            const d = new Date(Math.round((val - 25569) * 86400 * 1000));
-            return d.toISOString().slice(0, 10);
-          }
-          const s = String(val).trim();
-          const dmy = s.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})/);
-          if (dmy) return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
-          return s.slice(0, 10);
-        };
-
         let countItems = 0;
         for (const r of rows) {
-          const rawIdOrName = normKey(r, ['tablero_id', 'tablero id', 'codigo', 'id', 'tablero', 'tag']);
-          if (!rawIdOrName) continue;
+          const bId = normKey(r, ['tablero_id', 'codigo', 'id', 'tablero', 'tag']).toUpperCase();
+          if (!bId) continue;
 
-          let board = appData.boards.find(b => b.id.toUpperCase() === rawIdOrName.toUpperCase());
-          if (!board) {
-            const targetNorm = normLookup(rawIdOrName);
-            board = appData.boards.find(b => normLookup(b.name) === targetNorm) ||
-                    appData.boards.find(b => targetNorm && (normLookup(b.name).includes(targetNorm) || targetNorm.includes(normLookup(b.name))));
-          }
-
+          let board = appData.boards.find(b => b.id.toUpperCase() === bId);
           const rawType = normKey(r, ['tipo_tablero', 'tipo de tablero', 'tipo', 'clase', 'categoria']);
-          const rawName = normKey(r, ['nombre_tablero', 'nombre del tablero', 'nombre', 'descripcion', 'denominacion']) || rawIdOrName;
+          const rawName = normKey(r, ['nombre_tablero', 'nombre', 'descripcion', 'denominacion']) || bId;
           const rawSec = normKey(r, ['sector', 'ubicacion', 'area']);
-          const rawCons = normKey(r, ['consumo estimado', 'consumo_estimado', 'consumo', 'consumo_a', 'amperaje']);
-          const bId = board ? board.id : rawIdOrName.toUpperCase();
+          const rawCons = normKey(r, ['consumo', 'consumo_a', 'amperaje', 'consumo_estimado']);
           const detectedType = detectBoardType(rawType, bId, rawName);
 
           if (!board) {
@@ -3962,9 +3489,9 @@
               boardType: detectedType,
               sector: normalizeSectorName(rawSec),
               voltage: normKey(r, ['tension', 'voltaje']) || '3x380V + N',
-              mainBreaker: normKey(r, ['interruptor_general', 'interruptor general', 'interruptor', 'cabecera']),
-              estimatedPower: rawCons && !isNaN(Number(rawCons.replace(',', '.'))) ? `${Number(rawCons.replace(',', '.'))} A` : rawCons,
-              fedFrom: normKey(r, ['tablero_general', 'tablero general', 'alimentado_desde', 'alimentador']),
+              mainBreaker: normKey(r, ['interruptor_general', 'interruptor', 'cabecera']),
+              estimatedPower: rawCons && !isNaN(Number(rawCons.replace(',', '.'))) ? `${rawCons} A` : rawCons,
+              fedFrom: normKey(r, ['tablero_general', 'alimentado_desde', 'alimentador']),
               updatedAt: Date.now(),
               lotoLocked: false,
               loads: [],
@@ -3973,55 +3500,34 @@
             };
             appData.boards.push(board);
             countItems++;
-          } else if (!isCons) {
-            if (rawName && rawName !== bId) board.name = rawName;
+          } else {
             if (rawType || detectedType !== 'distribucion') board.boardType = detectedType;
             if (rawSec) board.sector = normalizeSectorName(rawSec);
-            if (rawCons) board.estimatedPower = !isNaN(Number(rawCons.replace(',', '.'))) ? `${Number(rawCons.replace(',', '.'))} A` : rawCons;
-            const rawVolt = normKey(r, ['tension', 'voltaje']);
-            if (rawVolt) board.voltage = rawVolt;
-            const rawFed = normKey(r, ['tablero_general', 'tablero general', 'alimentado_desde', 'alimentador']);
-            if (rawFed) board.fedFrom = rawFed;
-            const rawBrk = normKey(r, ['interruptor_general', 'interruptor general', 'interruptor', 'cabecera']);
-            if (rawBrk) board.mainBreaker = rawBrk;
+            if (rawCons) board.estimatedPower = !isNaN(Number(rawCons.replace(',', '.'))) ? `${rawCons} A` : rawCons;
             board.updatedAt = Date.now();
-            countItems++;
           }
 
           if (isCons) {
-            const mDate = formatDateCell(normKey(r, ['fecha_medicion', 'fecha', 'date']));
-            const avgMed = Number(String(normKey(r, ['consumo medido medio', 'consumo_medido_medio', 'corriente_media', 'amperes']) || '0').replace(',', '.')) || 0;
-            let i1 = Number(String(normKey(r, ['corriente_l1_a', 'l1', 'fase_l1', 'fase_r']) || '0').replace(',', '.')) || 0;
-            let i2 = Number(String(normKey(r, ['corriente_l2_a', 'l2', 'fase_l2', 'fase_s']) || '0').replace(',', '.')) || 0;
-            let i3 = Number(String(normKey(r, ['corriente_l3_a', 'l3', 'fase_l3', 'fase_t']) || '0').replace(',', '.')) || 0;
-            const isMono = String(board.voltage || '').includes('220');
-            if (!i1 && !i2 && !i3 && avgMed > 0) {
-              i1 = avgMed;
-              i2 = isMono ? 0 : avgMed;
-              i3 = isMono ? 0 : avgMed;
-            }
-            const vMed = Number(String(normKey(r, ['tension medida media', 'tension_medida_media', 'voltaje_medio', 'tension']) || '0').replace(',', '.')) || 0;
-            const v12 = Number(String(normKey(r, ['voltaje_l1_l2_v', 'v12', 'v_rs']) || '0').replace(',', '.')) || (!isMono ? vMed : 0);
-            const v23 = Number(String(normKey(r, ['voltaje_l2_l3_v', 'v23', 'v_st']) || '0').replace(',', '.')) || (!isMono ? vMed : 0);
-            const v31 = Number(String(normKey(r, ['voltaje_l3_l1_v', 'v31', 'v_tr']) || '0').replace(',', '.')) || (!isMono ? vMed : 0);
-            const v1n = Number(String(normKey(r, ['voltaje_l1_n_v', 'v1n']) || '0').replace(',', '.')) || (isMono ? vMed : 0);
+            const mDate = formatExcelOrTextDate(normKey(r, ['fecha_medicion', 'fecha', 'date']));
+            const i1 = Number(normKey(r, ['corriente_l1_a', 'l1', 'fase_l1', 'fase_r']) || 0);
+            const i2 = Number(normKey(r, ['corriente_l2_a', 'l2', 'fase_l2', 'fase_s']) || 0);
+            const i3 = Number(normKey(r, ['corriente_l3_a', 'l3', 'fase_l3', 'fase_t']) || 0);
             const obsText = normKey(r, ['observaciones', 'observacion', 'notas', 'detalle']);
-
-            if (i1 || i2 || i3 || vMed || obsText) {
+            if (i1 || i2 || i3) {
               board.measurements = board.measurements || [];
-              const existsSame = board.measurements.some(m => m.date === mDate && m.i1 === i1 && m.i2 === i2 && m.i3 === i3 && (m.notes || '') === obsText);
+              const existsSame = board.measurements.some(m => formatExcelOrTextDate(m.date) === mDate && m.i1 === i1 && m.i2 === i2 && m.i3 === i3);
               if (!existsSame) {
                 board.measurements.unshift({
                   id: `M-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
                   date: mDate,
                   i1, i2, i3,
-                  v12, v23, v31, v1n,
-                  cosPhi: Number(String(normKey(r, ['cos_phi', 'cosphi', 'fp']) || '0.88').replace(',', '.')) || 0.88,
+                  v12: Number(normKey(r, ['voltaje_l1_l2_v', 'v12', 'v_rs']) || 0),
+                  v23: Number(normKey(r, ['voltaje_l2_l3_v', 'v23', 'v_st']) || 0),
+                  v31: Number(normKey(r, ['voltaje_l3_l1_v', 'v31', 'v_tr']) || 0),
+                  cosPhi: Number(normKey(r, ['cos_phi', 'cosphi', 'fp']) || 0.88),
                   technician: normKey(r, ['tecnico', 'responsable']) || currentUserSession.nombre,
                   notes: obsText
                 });
-                board.measurements.sort((a, b) => String(b.date || '').localeCompare(String(a.date || '')));
-                board.updatedAt = Date.now();
                 countItems++;
               }
             }
@@ -4275,102 +3781,71 @@
         typeof b.mapX === 'number' && typeof b.mapY === 'number'
       );
       const tgbtColorMap = getTgbtColorMap(appData.boards);
-      const placedPrincipals = placed.filter(isPrincipalBoard);
-      const todayIso = new Date().toISOString().slice(0, 10);
       const printArea = document.getElementById('printArea');
       if (!printArea) return;
       printArea.classList.remove('hidden');
       printArea.innerHTML = `
         <div style="font-family: Inter, sans-serif; color: #0f172a;">
-          <!-- HOJA 1: MAPA EN HORIZONTAL (APAISADO) -->
-          <div class="print-page-map-landscape">
-            <div style="border-bottom: 2.5px solid #0f172a; padding-bottom: 6px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: flex-end;">
-              <div>
-                <div style="font-size: 15px; font-weight: 900; letter-spacing: -0.02em;">MAPA ELÉCTRICO DE PLANTA · CASS</div>
-                <div style="font-size: 10.5px; color: #475569;">Sector: <strong>${escapeHtml(uiState.mapSectorFilter)}</strong> · Tableros ubicados: <strong>${placed.length}</strong></div>
-              </div>
-              <div style="font-size: 10.5px; text-align: right;">Fecha: <strong>${todayIso}</strong></div>
+          <div style="border-bottom: 3px solid #0f172a; padding-bottom: 8px; margin-bottom: 12px; display: flex; justify-content: space-between;">
+            <div>
+              <div style="font-size: 16px; font-weight: 900;">MAPA ELÉCTRICO DE PLANTA · CASS</div>
+              <div style="font-size: 11px; color: #475569;">Sector: ${escapeHtml(uiState.mapSectorFilter)} · Tableros ubicados: ${placed.length}</div>
             </div>
+            <div style="font-size: 11px; text-align: right;">Fecha: <strong>${new Date().toISOString().slice(0, 10)}</strong></div>
+          </div>
 
-            <div style="position: relative; width: 100%; height: 162mm; border: 2px solid #0f172a; border-radius: 10px; overflow: hidden; background: #ffffff;">
-              ${appData.plantMapImage ? `<img src="${escapeHtml(appData.plantMapImage)}" style="width: 100%; height: 100%; object-fit: contain;" />` : ''}
-              ${uiState.mapShowConnections ? `
-                <svg viewBox="0 0 100 100" preserveAspectRatio="none" style="position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none;">
-                  ${placed.map(b => {
-                    if (!b.fedFrom) return '';
-                    const parent = placed.find(p =>
-                      b.fedFrom.toUpperCase().includes(p.id.toUpperCase()) ||
-                      (p.loads || []).some(l => l.linkedBoardId === b.id)
-                    );
-                    if (!parent) return '';
-                    const lineColor = tgbtColorMap.get(parent.id) || '#f59e0b';
-                    return `<line x1="${parent.mapX}" y1="${parent.mapY}" x2="${b.mapX}" y2="${b.mapY}" stroke="${lineColor}" stroke-width="0.34" stroke-opacity="0.9" stroke-linecap="round" />`;
-                  }).join('')}
-                </svg>
-              ` : ''}
-              ${placed.map((b, idx) => {
-                const shortNum = getShortBoardNumber(b.id, idx + 1);
-                const isMain = isPrincipalBoard(b);
-                const mainBg = tgbtColorMap.get(b.id) || '#facc15';
-                return `
-                  <div style="position: absolute; left: ${b.mapX}%; top: ${b.mapY}%; transform: translate(-50%, -50%); width: 22px; height: 22px; border-radius: 9999px; display: flex; align-items: center; justify-content: center; background: ${isMain ? mainBg : '#0f172a'}; color: ${isMain ? '#0f172a' : '#fde047'}; border: 1.5px solid #ffffff; box-shadow: 0 1px 3px rgba(0,0,0,0.4); font-family: 'JetBrains Mono', monospace; font-size: 9.5px; font-weight: 900;">
-                    ${escapeHtml(shortNum)}
-                  </div>
-                `;
-              }).join('')}
-            </div>
-
-            ${placedPrincipals.length > 0 ? `
-              <div style="margin-top: 6px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 9.5px;">
-                <span style="font-weight: 800; color: #334155;">Colores por TGBT:</span>
-                ${placedPrincipals.map((gb, idx) => {
-                  const c = tgbtColorMap.get(gb.id) || '#f59e0b';
-                  return `
-                    <span style="display: inline-flex; align-items: center; gap: 4px; padding: 2px 7px; border-radius: 6px; background: #f8fafc; border: 1px solid #cbd5e1; font-family: 'JetBrains Mono', monospace; font-weight: 700;">
-                      <span style="display: inline-block; width: 8px; height: 8px; border-radius: 9999px; background: ${c}; border: 1px solid #0f172a;"></span>
-                      N°${escapeHtml(getShortBoardNumber(gb.id, idx + 1))} · ${escapeHtml(gb.id)}
-                    </span>
-                  `;
+          <div style="position: relative; width: 100%; height: 460px; border: 2px solid #0f172a; border-radius: 12px; overflow: hidden; background: #0f172a;">
+            ${appData.plantMapImage ? `<img src="${escapeHtml(appData.plantMapImage)}" style="width: 100%; height: 100%; object-fit: contain;" />` : ''}
+            ${uiState.mapShowConnections ? `
+              <svg viewBox="0 0 100 100" preserveAspectRatio="none" style="position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none;">
+                ${placed.map(b => {
+                  if (!b.fedFrom) return '';
+                  const parent = placed.find(p =>
+                    b.fedFrom.toUpperCase().includes(p.id.toUpperCase()) ||
+                    (p.loads || []).some(l => l.linkedBoardId === b.id)
+                  );
+                  if (!parent) return '';
+                  const lineColor = tgbtColorMap.get(parent.id) || '#f59e0b';
+                  return `<line x1="${parent.mapX}" y1="${parent.mapY}" x2="${b.mapX}" y2="${b.mapY}" stroke="${lineColor}" stroke-width="0.34" stroke-opacity="0.88" stroke-linecap="round" />`;
                 }).join('')}
-              </div>
+              </svg>
             ` : ''}
+            ${placed.map((b, idx) => {
+              const shortNum = getShortBoardNumber(b.id, idx + 1);
+              const isMain = isPrincipalBoard(b);
+              const mainBg = tgbtColorMap.get(b.id) || '#facc15';
+              return `
+                <div style="position: absolute; left: ${b.mapX}%; top: ${b.mapY}%; transform: translate(-50%, -50%); width: 22px; height: 22px; border-radius: 9999px; display: flex; align-items: center; justify-content: center; background: ${isMain ? mainBg : '#0f172a'}; color: ${isMain ? '#0f172a' : '#fde047'}; border: 1.5px solid #ffffff; font-family: monospace; font-size: 9.5px; font-weight: 900;">
+                  ${escapeHtml(shortNum)}
+                </div>
+              `;
+            }).join('')}
           </div>
 
-          <!-- HOJA 2+: LISTADO DE TABLEROS EN VERTICAL -->
-          <div class="print-page-table-portrait">
-            <div style="border-bottom: 2.5px solid #0f172a; padding-bottom: 6px; margin-bottom: 10px; display: flex; justify-content: space-between; align-items: flex-end;">
-              <div>
-                <div style="font-size: 14px; font-weight: 900;">DETALLE DE TABLEROS UBICADOS EN PLANO · CASS</div>
-                <div style="font-size: 10px; color: #475569;">Sector: <strong>${escapeHtml(uiState.mapSectorFilter)}</strong> · Total: <strong>${placed.length} tableros</strong></div>
-              </div>
-              <div style="font-size: 10px; text-align: right;">Fecha: <strong>${todayIso}</strong></div>
-            </div>
-
-            <table style="width: 100%; border-collapse: collapse; font-size: 10px;">
-              <thead>
-                <tr style="background: #f1f5f9;">
-                  <th style="border: 1px solid #cbd5e1; padding: 5px 4px; width: 36px; text-align: center;">N°</th>
-                  <th style="border: 1px solid #cbd5e1; padding: 5px 6px; text-align: left;">Código</th>
-                  <th style="border: 1px solid #cbd5e1; padding: 5px 6px; text-align: left;">Tablero</th>
-                  <th style="border: 1px solid #cbd5e1; padding: 5px 6px; text-align: left;">Sector</th>
-                  <th style="border: 1px solid #cbd5e1; padding: 5px 6px; text-align: left;">Tensión</th>
-                  <th style="border: 1px solid #cbd5e1; padding: 5px 6px; text-align: left;">Alimentado Desde</th>
+          <table style="width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 10px;">
+            <thead>
+              <tr style="background: #f1f5f9;">
+                <th style="border: 1px solid #cbd5e1; padding: 4px; width: 38px; text-align: center;">N°</th>
+                <th style="border: 1px solid #cbd5e1; padding: 4px;">Código</th>
+                <th style="border: 1px solid #cbd5e1; padding: 4px;">Tablero</th>
+                <th style="border: 1px solid #cbd5e1; padding: 4px;">Sector</th>
+                <th style="border: 1px solid #cbd5e1; padding: 4px;">Tensión</th>
+                <th style="border: 1px solid #cbd5e1; padding: 4px;">Alimentado Desde</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${placed.map((b, idx) => `
+                <tr>
+                  <td style="border: 1px solid #cbd5e1; padding: 4px; text-align: center; font-family: monospace; font-weight: 900;">${escapeHtml(getShortBoardNumber(b.id, idx + 1))}</td>
+                  <td style="border: 1px solid #cbd5e1; padding: 4px; font-family: monospace; font-weight: 800;">${escapeHtml(b.id)}</td>
+                  <td style="border: 1px solid #cbd5e1; padding: 4px;">${escapeHtml(b.name)}</td>
+                  <td style="border: 1px solid #cbd5e1; padding: 4px;">${escapeHtml(b.sector)}</td>
+                  <td style="border: 1px solid #cbd5e1; padding: 4px;">${escapeHtml(b.voltage || '3x380V + N')}</td>
+                  <td style="border: 1px solid #cbd5e1; padding: 4px;">${escapeHtml(b.fedFrom || '-')}</td>
                 </tr>
-              </thead>
-              <tbody>
-                ${placed.map((b, idx) => `
-                  <tr style="page-break-inside: avoid;">
-                    <td style="border: 1px solid #cbd5e1; padding: 4px; text-align: center; font-family: 'JetBrains Mono', monospace; font-weight: 900;">${escapeHtml(getShortBoardNumber(b.id, idx + 1))}</td>
-                    <td style="border: 1px solid #cbd5e1; padding: 4px 6px; font-family: 'JetBrains Mono', monospace; font-weight: 800;">${escapeHtml(b.id)}</td>
-                    <td style="border: 1px solid #cbd5e1; padding: 4px 6px;">${escapeHtml(b.name)}</td>
-                    <td style="border: 1px solid #cbd5e1; padding: 4px 6px;">${escapeHtml(b.sector)}</td>
-                    <td style="border: 1px solid #cbd5e1; padding: 4px 6px; font-family: 'JetBrains Mono', monospace;">${escapeHtml(b.voltage || '3x380V + N')}</td>
-                    <td style="border: 1px solid #cbd5e1; padding: 4px 6px;">${escapeHtml(b.fedFrom || '-')}</td>
-                  </tr>
-                `).join('')}
-              </tbody>
-            </table>
-          </div>
+              `).join('')}
+            </tbody>
+          </table>
         </div>
       `;
       setTimeout(() => {
@@ -4495,7 +3970,6 @@
       const hasUrl = Boolean(appData.cloudSyncUrl);
       const html = `
         <div class="space-y-4 text-xs">
-          <!-- Sincronización con Google Drive -->
           <div class="p-4 rounded-2xl bg-sky-50 border border-sky-200 space-y-2.5">
             <div class="flex items-center justify-between">
               <p class="font-extrabold text-sky-950 text-sm">☁️ Guardar y Sincronizar en Google Drive</p>
@@ -4504,7 +3978,7 @@
               </span>
             </div>
             <p class="text-sky-900 leading-relaxed">
-              Pegá el enlace de tu aplicación web de <strong>Google Apps Script</strong> (termina en <code class="font-mono-tech">/exec</code>) para guardar todos los tableros, fotos y mediciones en Google Drive sin pisado entre técnicos.
+              Pegá el enlace de tu aplicación web de <strong>Google Apps Script</strong> (termina en <code class="font-mono-tech">/exec</code>) para guardar y fusionar sin pisado todos los tableros, fotos y mediciones en Google Drive.
             </p>
             <input type="url" id="inputCloudSyncUrl" value="${escapeHtml(appData.cloudSyncUrl || '')}"
               placeholder="https://script.google.com/macros/s/AKfycb.../exec"
@@ -4529,7 +4003,6 @@
             ${appData.lastCloudSync ? `<p class="text-[11px] text-sky-700">Última sincronización: <strong>${escapeHtml(appData.lastCloudSync)}</strong></p>` : ''}
           </div>
 
-          <!-- Respaldo Manual JSON -->
           <div class="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2">
             <p class="font-extrabold text-slate-900">💾 Copia de Seguridad Manual (.json)</p>
             <p class="text-slate-600">Descargá un archivo local con todos los datos y fotos, o restauralo en otro dispositivo.</p>
@@ -4567,14 +4040,9 @@
               <p class="text-red-800">Se eliminarán permanentemente los <strong>${appData.boards.length} tableros</strong>, fotos, mediciones y plano cargados.</p>
               <input type="password" id="inputResetConfirmPass" placeholder="Ingresá tu contraseña de Supervisión para confirmar"
                 class="w-full px-3 py-2 rounded-xl border border-red-300 bg-white" />
-              <div class="flex flex-wrap gap-2">
-                <button type="button" id="btnConfirmFullReset" class="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-black">
-                  🗑️ Confirmar y Dejar en Cero
-                </button>
-                <button type="button" id="btnReloadPreloadedCass" class="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 font-extrabold">
-                  🔄 Cargar Base CASS (36 Tableros)
-                </button>
-              </div>
+              <button type="button" id="btnConfirmFullReset" class="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white font-black">
+                🗑️ Confirmar y Dejar en Cero
+              </button>
             </div>
           ` : ''}
         </div>
@@ -4649,16 +4117,6 @@
         reader.readAsText(file);
       });
 
-      document.getElementById('btnReloadPreloadedCass')?.addEventListener('click', async () => {
-        appData.boards = buildPreloadedCassBoards();
-        appData.initializedEmpty = false;
-        appData.deletedBoardIds = [];
-        await saveAppData();
-        closeModal();
-        showToast('✅ Base CASS restaurada (36 tableros + consumos)');
-        renderApp();
-      });
-
       document.getElementById('btnConfirmFullReset')?.addEventListener('click', async () => {
         const pass = document.getElementById('inputResetConfirmPass')?.value || '';
         const valid = await verifySupervisorPassword(pass);
@@ -4666,33 +4124,22 @@
           showToast('⚠️ Contraseña de Supervisión incorrecta');
           return;
         }
-        openModal('⚠️ Confirmar Restauración Total', `
-          <div class="space-y-4">
-            <p class="text-xs text-slate-700">¿Estás 100% seguro de borrar todos los tableros, fotos y registros? Esta acción dejará el sistema en cero.</p>
-            <div class="flex justify-end gap-2">
-              <button type="button" data-action="close-modal" class="px-4 py-2 rounded-xl bg-slate-100 text-xs font-bold">Cancelar</button>
-              <button type="button" id="btnExecuteFullResetNow" class="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-black">Sí, Borrar Todo</button>
-            </div>
-          </div>
-        `);
-        document.getElementById('btnExecuteFullResetNow')?.addEventListener('click', async () => {
-          appData = {
-            boards: [],
-            plantMapImage: '',
-            cloudSyncUrl: appData.cloudSyncUrl || '',
-            autoCloudSync: appData.autoCloudSync !== false,
-            lastCloudSync: '',
-            gerenciaPasswordHash: appData.gerenciaPasswordHash || '',
-            initializedEmpty: true,
-            deletedBoardIds: []
-          };
-          await saveAppData();
-          uiState.view = 'home';
-          uiState.selectedBoardId = null;
-          closeModal();
-          showToast('🧹 Base de datos restaurada en cero');
-          renderApp();
-        });
+        appData = {
+          boards: [],
+          plantMapImage: '',
+          cloudSyncUrl: appData.cloudSyncUrl || '',
+          autoCloudSync: appData.autoCloudSync !== false,
+          lastCloudSync: '',
+          gerenciaPasswordHash: appData.gerenciaPasswordHash || '',
+          initializedEmpty: true,
+          deletedBoardIds: []
+        };
+        await saveAppData();
+        uiState.view = 'home';
+        uiState.selectedBoardId = null;
+        closeModal();
+        showToast('🧹 Base de datos restaurada en cero');
+        renderApp();
       });
     }
 
@@ -5240,8 +4687,22 @@
     (async function initApp() {
       await loadAllStoredData();
       if (appData.boards.length === 0 && !appData.initializedEmpty) {
-        appData.boards = buildPreloadedCassBoards();
+        appData.boards = getSampleBoards();
         await saveAppData(true);
+      } else {
+        // Reparar fechas guardadas como número serial de Excel (ej: 46365 -> 2026-12-09)
+        let repairedDates = 0;
+        appData.boards.forEach(b => {
+          (b.measurements || []).forEach(m => {
+            if (m && m.date !== undefined && /^\d{5}(?:\.\d+)?$/.test(String(m.date).trim())) {
+              m.date = formatExcelOrTextDate(m.date);
+              repairedDates++;
+            }
+          });
+        });
+        if (repairedDates > 0) {
+          await saveAppData(true);
+        }
       }
       renderApp();
     })();
